@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <title>J.A.R.V.I.S. Control</title>
     <style>
+      :root {
+        color-scheme: dark;
+      }
       body {
         margin: 0;
         padding: 12px;
@@ -12,12 +15,23 @@
         color: #dbe7f3;
         background: #16202b;
       }
+      h4 {
+        margin: 14px 0 8px;
+        font-size: 10px;
+        letter-spacing: 0.18em;
+        color: #6b8299;
+        font-weight: 600;
+      }
+      h4:first-child {
+        margin-top: 0;
+      }
       label {
         display: block;
         margin-bottom: 10px;
         color: #9db4c9;
       }
-      input {
+      input[type="text"],
+      select {
         box-sizing: border-box;
         width: 100%;
         margin-top: 4px;
@@ -27,11 +41,35 @@
         background: #0f1a24;
         color: #e6f2fb;
       }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .row input[type="color"] {
+        width: 38px;
+        height: 30px;
+        padding: 0;
+        border: 1px solid #2a3f52;
+        border-radius: 6px;
+        background: #0f1a24;
+      }
+      .row input[type="text"] {
+        margin-top: 0;
+      }
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 10px;
+        color: #9db4c9;
+      }
+      .check input {
+        width: 16px;
+        height: 16px;
+      }
       #custom {
         display: none;
-        margin-top: 12px;
-        padding-top: 12px;
-        border-top: 1px solid #24384a;
       }
       p {
         margin: 12px 0 0;
@@ -44,16 +82,64 @@
     </style>
   </head>
   <body>
+    <h4>J.A.R.V.I.S. 接続</h4>
     <label>
-      J.A.R.V.I.S. の制御 URL
+      制御 URL
       <input id="baseUrl" type="text" placeholder="http://127.0.0.1:47822" />
     </label>
     <label>
-      トークン（設定していない場合は空欄）
+      トークン（未設定なら空欄）
       <input id="token" type="text" placeholder="任意の合言葉" />
     </label>
 
+    <h4>ボタンの見た目</h4>
+    <label>
+      テンプレート
+      <select id="template">
+        <option value="icon">アイコン（静止画）</option>
+        <option value="arc">アークリアクター（状態で変化）</option>
+      </select>
+    </label>
+    <label>
+      背景色
+      <span class="row">
+        <input id="background" type="color" value="#0b141d" />
+        <input id="backgroundHex" type="text" value="#0b141d" />
+      </span>
+    </label>
+    <label>
+      アクセント色
+      <span class="row">
+        <input id="accent" type="color" value="#00e5ff" />
+        <input id="accentHex" type="text" value="#00e5ff" />
+      </span>
+    </label>
+    <label>
+      アイコン
+      <select id="icon">
+        <option value="volume-x">ミュート（スピーカー）</option>
+        <option value="volume">スピーカー</option>
+        <option value="mic">マイク</option>
+        <option value="radio">ハンズフリー（電波）</option>
+        <option value="monitor">HUD（モニター）</option>
+        <option value="maximize">ウィンドウ</option>
+        <option value="reactor">アークリアクター</option>
+        <option value="bolt">稲妻</option>
+        <option value="power">パワー</option>
+        <option value="none">なし</option>
+      </select>
+    </label>
+    <label class="check">
+      <input id="showLabel" type="checkbox" checked />
+      ラベルを表示
+    </label>
+    <label>
+      ラベル文字（空なら自動）
+      <input id="label" type="text" placeholder="自動" />
+    </label>
+
     <div id="custom">
+      <h4>カスタム</h4>
       <label>
         アクション名
         <input id="actionName" type="text" list="actionList" />
@@ -70,22 +156,62 @@
         <option value="show_main"></option>
         <option value="toggle_main"></option>
       </datalist>
-      <label>
-        ボタンに表示する名前
-        <input id="labelText" type="text" placeholder="JARVIS" />
-      </label>
     </div>
 
     <p>
-      JARVIS の「設定 &gt; 連携 / Stream Deck」で
-      ローカル制御 API を有効にしてください。
+      JARVIS の「設定 &gt; 連携 / Stream Deck」でローカル制御 API を有効にしてください。
       URL の例: <code>http://127.0.0.1:47822</code>
     </p>
 
     <script>
+      const DEFAULTS = {
+        "com.jarvis.control.mute": {
+          template: "icon",
+          accent: "#ff5c7a",
+          icon: "volume-x",
+        },
+        "com.jarvis.control.handsfree": {
+          template: "icon",
+          accent: "#00e5ff",
+          icon: "radio",
+        },
+        "com.jarvis.control.voice": {
+          template: "icon",
+          accent: "#34d399",
+          icon: "mic",
+        },
+        "com.jarvis.control.hud": {
+          template: "icon",
+          accent: "#c084fc",
+          icon: "monitor",
+        },
+        "com.jarvis.control.main": {
+          template: "icon",
+          accent: "#fbbf24",
+          icon: "maximize",
+        },
+        "com.jarvis.control.custom": {
+          template: "icon",
+          accent: "#94a3b8",
+          icon: "bolt",
+        },
+        "com.jarvis.control.reactor": {
+          template: "arc",
+          accent: "#00e5ff",
+          icon: "reactor",
+        },
+      };
+
       let websocket = null;
       let inspectorUUID = null;
       let actionUUID = null;
+      let currentSettings = {};
+
+      const $ = (id) => document.getElementById(id);
+
+      function isCustom() {
+        return actionUUID === "com.jarvis.control.custom";
+      }
 
       function connectElgatoStreamDeckSocket(
         inPort,
@@ -102,13 +228,31 @@
           info = {};
         }
         actionUUID = info.action;
-        const settings = (info.payload && info.payload.settings) || {};
+        currentSettings = (info.payload && info.payload.settings) || {};
 
-        if (actionUUID === "com.jarvis.control.custom") {
-          document.getElementById("custom").style.display = "block";
-          document.getElementById("actionName").value =
-            settings.action || "toggle_mute";
-          document.getElementById("labelText").value = settings.label || "";
+        const defaults = DEFAULTS[actionUUID] || {};
+        const template =
+          currentSettings.template || defaults.template || "icon";
+        const background = currentSettings.background || "#0b141d";
+        const accent =
+          currentSettings.accent || defaults.accent || "#00e5ff";
+        const icon = currentSettings.icon || defaults.icon || "bolt";
+
+        $("template").value = template;
+        $("background").value = background;
+        $("backgroundHex").value = background;
+        $("accent").value = accent;
+        $("accentHex").value = accent;
+        $("icon").value = icon;
+        $("showLabel").checked =
+          typeof currentSettings.showLabel === "boolean"
+            ? currentSettings.showLabel
+            : template !== "arc";
+        $("label").value = currentSettings.label || "";
+        if (isCustom()) {
+          $("custom").style.display = "block";
+          $("actionName").value =
+            currentSettings.action || "toggle_mute";
         }
 
         websocket = new WebSocket("ws://127.0.0.1:" + inPort);
@@ -135,9 +279,8 @@
           }
           if (message.event !== "didReceiveGlobalSettings") return;
           const values = (message.payload && message.payload.settings) || {};
-          document.getElementById("baseUrl").value =
-            values.baseUrl || "http://127.0.0.1:47822";
-          document.getElementById("token").value = values.token || "";
+          $("baseUrl").value = values.baseUrl || "http://127.0.0.1:47822";
+          $("token").value = values.token || "";
         };
       }
 
@@ -148,10 +291,8 @@
             event: "setGlobalSettings",
             context: inspectorUUID,
             payload: {
-              baseUrl:
-                document.getElementById("baseUrl").value.trim() ||
-                "http://127.0.0.1:47822",
-              token: document.getElementById("token").value.trim(),
+              baseUrl: $("baseUrl").value.trim() || "http://127.0.0.1:47822",
+              token: $("token").value.trim(),
             },
           }),
         );
@@ -159,33 +300,56 @@
 
       function saveActionSettings() {
         if (!websocket || websocket.readyState !== 1) return;
-        if (actionUUID !== "com.jarvis.control.custom") return;
+        const payload = {
+          template: $("template").value,
+          background: $("background").value,
+          accent: $("accent").value,
+          icon: $("icon").value,
+          showLabel: $("showLabel").checked,
+          label: $("label").value.trim(),
+        };
+        if (isCustom()) payload.action = $("actionName").value.trim();
         websocket.send(
           JSON.stringify({
             event: "setSettings",
             context: inspectorUUID,
-            payload: {
-              action:
-                document.getElementById("actionName").value.trim() ||
-                "toggle_mute",
-              label: document.getElementById("labelText").value.trim(),
-            },
+            payload,
           }),
         );
       }
 
-      document
-        .getElementById("baseUrl")
-        .addEventListener("input", saveGlobalSettings);
-      document
-        .getElementById("token")
-        .addEventListener("input", saveGlobalSettings);
-      document
-        .getElementById("actionName")
-        .addEventListener("input", saveActionSettings);
-      document
-        .getElementById("labelText")
-        .addEventListener("input", saveActionSettings);
+      function syncColor(colorId, hexId, source) {
+        const color = $(colorId);
+        const hex = $(hexId);
+        if (source === "color") {
+          hex.value = color.value;
+        } else {
+          const value = hex.value.trim();
+          if (/^#[0-9a-fA-F]{6}$/.test(value)) color.value = value;
+        }
+        saveActionSettings();
+      }
+
+      $("baseUrl").addEventListener("input", saveGlobalSettings);
+      $("token").addEventListener("input", saveGlobalSettings);
+      $("template").addEventListener("change", saveActionSettings);
+      $("icon").addEventListener("change", saveActionSettings);
+      $("showLabel").addEventListener("change", saveActionSettings);
+      $("label").addEventListener("input", saveActionSettings);
+      $("actionName").addEventListener("input", saveActionSettings);
+
+      $("background").addEventListener("input", () =>
+        syncColor("background", "backgroundHex", "color"),
+      );
+      $("backgroundHex").addEventListener("input", () =>
+        syncColor("background", "backgroundHex", "hex"),
+      );
+      $("accent").addEventListener("input", () =>
+        syncColor("accent", "accentHex", "color"),
+      );
+      $("accentHex").addEventListener("input", () =>
+        syncColor("accent", "accentHex", "hex"),
+      );
     </script>
   </body>
 </html>

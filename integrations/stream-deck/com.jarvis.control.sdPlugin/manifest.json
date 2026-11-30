@@ -1,7 +1,7 @@
 {
   "SDKVersion": 2,
   "Name": "J.A.R.V.I.S. Control",
-  "Version": "1.0.0",
+  "Version": "1.1.0",
   "Author": "hashimotok0808",
   "Description": "J.A.R.V.I.S. のミュート・ハンズフリー・音声入力・HUD を Stream Deck から操作します。",
   "Category": "J.A.R.V.I.S.",
@@ -101,6 +101,20 @@
       "States": [
         {
           "Image": "assets/key-custom",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
+      "Name": "アークリアクター",
+      "UUID": "com.jarvis.control.reactor",
+      "Icon": "assets/action-reactor",
+      "Tooltip": "J.A.R.V.I.S. の状態に合わせて色・回転が変わるアークリアクターを表示します",
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "assets/key-reactor",
           "TitleAlignment": "middle",
           "FontSize": "12"
         }

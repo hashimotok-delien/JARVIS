@@ -1,9 +1,9 @@
 /*
  * Stream Deck plugin for J.A.R.V.I.S.
  *
- * The Stream Deck app launches this file with Node and expects a WebSocket
- * back to the app. No external dependencies are used, so the plugin can be
- * dropped into the Stream Deck plugins folder as-is.
+ * No external dependencies: the plugin talks to the Stream Deck app over a
+ * hand-rolled WebSocket and draws every key as an SVG data URI, so templates,
+ * colours and the animated arc reactor can all be generated at runtime.
  */
 "use strict";
 
@@ -13,28 +13,81 @@ const https = require("https");
 const crypto = require("crypto");
 
 const DEFAULT_BASE = "http://127.0.0.1:47822";
-const REFRESH_MS = 3000;
+const REFRESH_MS = 2000;
+const ANIM_MS = 90;
+
+/** Key colours, mirroring the HUD ring (features/hud/states.ts). */
+const STATE_META = {
+  idle: { color: "#00e5ff", spin: 14, label: "STANDBY" },
+  listening: { color: "#34d399", spin: 5, label: "LISTEN" },
+  thinking: { color: "#fbbf24", spin: 2.4, label: "THINK" },
+  speaking: { color: "#7cf9ff", spin: 8, label: "SPEAK" },
+  offline: { color: "#64748b", spin: 20, label: "OFFLINE" },
+};
 
 const ACTIONS = {
-  "com.jarvis.control.mute": { action: "toggle_mute", label: "MUTE" },
+  "com.jarvis.control.mute": {
+    action: "toggle_mute",
+    label: "MUTE",
+    icon: "volume-x",
+    accent: "#ff5c7a",
+  },
   "com.jarvis.control.handsfree": {
     action: "toggle_hands_free",
     label: "HANDS",
+    icon: "radio",
+    accent: "#00e5ff",
   },
-  "com.jarvis.control.voice": { action: "voice_toggle", label: "VOICE" },
-  "com.jarvis.control.hud": { action: "toggle_hud", label: "HUD" },
-  "com.jarvis.control.main": { action: "toggle_main", label: "MAIN" },
-  "com.jarvis.control.custom": { action: null, label: "JARVIS" },
+  "com.jarvis.control.voice": {
+    action: "voice_toggle",
+    label: "VOICE",
+    icon: "mic",
+    accent: "#34d399",
+  },
+  "com.jarvis.control.hud": {
+    action: "toggle_hud",
+    label: "HUD",
+    icon: "monitor",
+    accent: "#c084fc",
+  },
+  "com.jarvis.control.main": {
+    action: "toggle_main",
+    label: "MAIN",
+    icon: "maximize",
+    accent: "#fbbf24",
+  },
+  "com.jarvis.control.custom": {
+    action: null,
+    label: "JARVIS",
+    icon: "bolt",
+    accent: "#94a3b8",
+  },
+  "com.jarvis.control.reactor": {
+    action: "voice_toggle",
+    label: "JARVIS",
+    icon: "reactor",
+    accent: "#00e5ff",
+    template: "arc",
+  },
 };
-
-let globalSettings = { baseUrl: DEFAULT_BASE, token: "" };
-const keys = new Map();
-let socket = null;
-let refreshTimer = null;
 
 /* ------------------------------------------------------------------ */
 /* Minimal WebSocket client (RFC 6455, client -> server frames masked) */
 /* ------------------------------------------------------------------ */
+
+let socket = null;
+let refreshTimer = null;
+let animTimer = null;
+let globalSettings = { baseUrl: DEFAULT_BASE, token: "" };
+const keys = new Map();
+let latestStatus = {
+  ok: true,
+  voiceState: "idle",
+  muted: false,
+  handsFree: false,
+  listening: false,
+  hudVisible: false,
+};
 
 function connectWebSocket(port, onOpen, onMessage, onClose) {
   const key = crypto.randomBytes(16).toString("base64");
@@ -167,9 +220,6 @@ function connectWebSocket(port, onOpen, onMessage, onClose) {
     send(payload) {
       if (!client.destroyed) client.write(frame(0x1, JSON.stringify(payload)));
     },
-    close() {
-      client.end();
-    },
   };
 }
 
@@ -187,20 +237,24 @@ function request(path) {
     const lib = url.startsWith("https:") ? https : http;
     const headers = {};
     if (globalSettings.token) headers["X-Jarvis-Token"] = globalSettings.token;
-    const req = lib.request(url, { method: "GET", headers, timeout: 2000 }, (res) => {
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk) => {
-        body += chunk;
-      });
-      res.on("end", () => {
-        try {
-          resolve(JSON.parse(body));
-        } catch {
-          resolve({ ok: false });
-        }
-      });
-    });
+    const req = lib.request(
+      url,
+      { method: "GET", headers, timeout: 2000 },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(body));
+          } catch {
+            resolve({ ok: false });
+          }
+        });
+      },
+    );
     req.on("timeout", () => {
       req.destroy();
       resolve({ ok: false });
@@ -215,58 +269,313 @@ function callAction(name) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Stream Deck glue                                                    */
+/* Colour helpers                                                      */
 /* ------------------------------------------------------------------ */
+
+function normalizeHex(value, fallback) {
+  const trimmed = String(value || "").trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return (
+      "#" +
+      trimmed
+        .slice(1)
+        .split("")
+        .map((char) => char + char)
+        .join("")
+    ).toLowerCase();
+  }
+  return fallback;
+}
+
+function hexToRgb(hex) {
+  const value = normalizeHex(hex, "#000000").slice(1);
+  return {
+    r: parseInt(value.slice(0, 2), 16),
+    g: parseInt(value.slice(2, 4), 16),
+    b: parseInt(value.slice(4, 6), 16),
+  };
+}
+
+function shade(hex, amount) {
+  const { r, g, b } = hexToRgb(hex);
+  const adjust = (channel) =>
+    Math.max(0, Math.min(255, Math.round(channel + amount * 2.55)));
+  return `rgb(${adjust(r)}, ${adjust(g)}, ${adjust(b)})`;
+}
+
+function withAlpha(hex, alpha) {
+  const { r, g, b } = hexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function escapeXml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/* ------------------------------------------------------------------ */
+/* Vector icons (24x24, stroke based)                                  */
+/* ------------------------------------------------------------------ */
+
+const ICONS = {
+  "volume-x":
+    '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>' +
+    '<line x1="23" y1="9" x2="17" y2="15"/>' +
+    '<line x1="17" y1="9" x2="23" y2="15"/>',
+  volume:
+    '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>' +
+    '<path d="M15.5 8.5a5 5 0 0 1 0 7"/>' +
+    '<path d="M19 5a10 10 0 0 1 0 14"/>',
+  mic:
+    '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>' +
+    '<path d="M19 10v2a7 7 0 0 1-14 0v-2"/>' +
+    '<line x1="12" y1="21" x2="12" y2="23"/>' +
+    '<line x1="8" y1="23" x2="16" y2="23"/>',
+  radio:
+    '<circle cx="12" cy="12" r="2"/>' +
+    '<path d="M16.2 7.8a6 6 0 0 1 0 8.4"/>' +
+    '<path d="M7.8 16.2a6 6 0 0 1 0-8.4"/>' +
+    '<path d="M19.1 4.9a10 10 0 0 1 0 14.2"/>' +
+    '<path d="M4.9 19.1a10 10 0 0 1 0-14.2"/>',
+  monitor:
+    '<rect x="2" y="3" width="20" height="14" rx="2"/>' +
+    '<line x1="8" y1="21" x2="16" y2="21"/>' +
+    '<line x1="12" y1="17" x2="12" y2="21"/>',
+  maximize:
+    '<path d="M8 3H5a2 2 0 0 0-2 2v3"/>' +
+    '<path d="M16 3h3a2 2 0 0 1 2 2v3"/>' +
+    '<path d="M16 21h3a2 2 0 0 0 2-2v-3"/>' +
+    '<path d="M8 21H5a2 2 0 0 1-2-2v-3"/>',
+  bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  reactor:
+    '<circle cx="12" cy="12" r="3"/>' +
+    '<circle cx="12" cy="12" r="7"/>' +
+    '<circle cx="12" cy="12" r="10"/>',
+  power:
+    '<path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>' +
+    '<line x1="12" y1="2" x2="12" y2="12"/>',
+  none: "",
+};
+
+function iconMarkup(name) {
+  return ICONS[name] ?? ICONS.bolt;
+}
+
+/* ------------------------------------------------------------------ */
+/* Key rendering                                                       */
+/* ------------------------------------------------------------------ */
+
+function settingsFor(uuid, stored) {
+  const def = ACTIONS[uuid] || {};
+  const template = stored.template || def.template || "icon";
+  return {
+    template,
+    background: normalizeHex(stored.background, "#0b141d"),
+    accent: normalizeHex(stored.accent, def.accent || "#00e5ff"),
+    icon: stored.icon || def.icon || "bolt",
+    label: typeof stored.label === "string" ? stored.label.trim() : "",
+    showLabel:
+      typeof stored.showLabel === "boolean"
+        ? stored.showLabel
+        : template !== "arc",
+    action: stored.action || def.action || "",
+  };
+}
+
+function deriveView(uuid, status) {
+  const def = ACTIONS[uuid] || {};
+  if (!status || status.ok === false) {
+    const offline = STATE_META.offline;
+    return {
+      state: "offline",
+      stateColor: offline.color,
+      text: `${def.label || "JARVIS"} ${offline.label}`,
+    };
+  }
+  const state = STATE_META[status.voiceState] ? status.voiceState : "idle";
+  const stateColor = STATE_META[state].color;
+  let text;
+  switch (uuid) {
+    case "com.jarvis.control.mute":
+      text = `MUTE ${status.muted ? "ON" : "OFF"}`;
+      break;
+    case "com.jarvis.control.handsfree":
+      text = `HANDS ${status.handsFree ? "ON" : "OFF"}`;
+      break;
+    case "com.jarvis.control.voice":
+      text = status.listening ? "VOICE LISTEN" : "VOICE READY";
+      break;
+    case "com.jarvis.control.hud":
+      text = `HUD ${status.hudVisible ? "ON" : "OFF"}`;
+      break;
+    case "com.jarvis.control.main":
+      text = "MAIN";
+      break;
+    case "com.jarvis.control.reactor":
+      text = `JARVIS ${STATE_META[state].label}`;
+      break;
+    default:
+      text = def.label || "JARVIS";
+  }
+  return { state, stateColor, text };
+}
+
+function iconSvg({ icon, accent, background, text, stateColor, showLabel }) {
+  const label = showLabel
+    ? `<text x="72" y="127" text-anchor="middle" ` +
+      `font-family="Segoe UI, Arial, sans-serif" font-size="18" ` +
+      `font-weight="600" fill="#d7e9f7">${escapeXml(text)}</text>`
+    : "";
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" ` +
+    `viewBox="0 0 144 144">` +
+    `<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">` +
+    `<stop offset="0" stop-color="${shade(background, 16)}"/>` +
+    `<stop offset="1" stop-color="${shade(background, -12)}"/>` +
+    `</linearGradient></defs>` +
+    `<rect x="3" y="3" width="138" height="138" rx="20" fill="url(#bg)" ` +
+    `stroke="${withAlpha(accent, 0.4)}" stroke-width="2"/>` +
+    `<circle cx="72" cy="62" r="40" fill="${withAlpha(accent, 0.08)}" ` +
+    `stroke="${withAlpha(accent, 0.22)}" stroke-width="1.5"/>` +
+    `<g transform="translate(48,38) scale(2)" fill="none" stroke="${accent}" ` +
+    `stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">` +
+    `${iconMarkup(icon)}</g>` +
+    `<circle cx="118" cy="27" r="5" fill="${stateColor}"/>` +
+    `${label}</svg>`
+  );
+}
+
+function arcSvg({ background, text, state, phase, showLabel }) {
+  const meta = STATE_META[state] || STATE_META.idle;
+  const color = meta.color;
+  const center = 72;
+  const spin = meta.spin || 10;
+  const angle = (phase / 1000) * (360 / spin);
+  const angle2 = -angle * 0.45;
+
+  const bars = [];
+  for (let index = 0; index < 32; index += 1) {
+    const a = (index / 32) * Math.PI * 2 - Math.PI / 2;
+    const major = index % 4 === 0;
+    const wave = 0.5 + 0.5 * Math.sin(phase / 170 + index * 0.6);
+    const boost = state === "idle" ? 4 : 13;
+    const length =
+      (major ? 5 : 2.5) +
+      boost * (major ? 0.35 + 0.65 * wave : 0.15 + 0.35 * wave);
+    const inner = 47;
+    const outer = inner + length;
+    const opacity = (major ? 0.55 : 0.25) + 0.35 * wave;
+    bars.push(
+      `<line x1="${(center + Math.cos(a) * inner).toFixed(1)}" ` +
+        `y1="${(center + Math.sin(a) * inner).toFixed(1)}" ` +
+        `x2="${(center + Math.cos(a) * outer).toFixed(1)}" ` +
+        `y2="${(center + Math.sin(a) * outer).toFixed(1)}" ` +
+        `stroke="${color}" stroke-width="${major ? 3 : 2}" ` +
+        `stroke-linecap="round" opacity="${opacity.toFixed(2)}"/>`,
+    );
+  }
+
+  const label =
+    showLabel && text
+      ? `<rect x="24" y="116" width="96" height="20" rx="10" ` +
+        `fill="${background}" fill-opacity="0.85" ` +
+        `stroke="${withAlpha(color, 0.35)}"/>` +
+        `<text x="72" y="130" text-anchor="middle" ` +
+        `font-family="Segoe UI, Arial, sans-serif" font-size="13" ` +
+        `font-weight="600" fill="${color}">${escapeXml(text)}</text>`
+      : "";
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" ` +
+    `viewBox="0 0 144 144">` +
+    `<defs><radialGradient id="halo" cx="50%" cy="50%" r="60%">` +
+    `<stop offset="0%" stop-color="${color}" stop-opacity="0.22"/>` +
+    `<stop offset="70%" stop-color="${color}" stop-opacity="0.03"/>` +
+    `<stop offset="100%" stop-color="${color}" stop-opacity="0"/>` +
+    `</radialGradient>` +
+    `<filter id="glow"><feGaussianBlur stdDeviation="4"/></filter></defs>` +
+    `<rect x="2" y="2" width="140" height="140" rx="22" fill="${background}"/>` +
+    `<circle cx="${center}" cy="${center}" r="68" fill="url(#halo)"/>` +
+    `<g opacity="0.9">${bars.join("")}</g>` +
+    `<g transform="rotate(${angle.toFixed(1)} ${center} ${center})" ` +
+    `fill="none" stroke="${color}">` +
+    `<circle cx="${center}" cy="${center}" r="58" stroke-opacity="0.25" ` +
+    `stroke-width="1.5" stroke-dasharray="3 9"/>` +
+    `<circle cx="${center}" cy="${center}" r="51" stroke-opacity="0.65" ` +
+    `stroke-width="3" stroke-dasharray="72 250" stroke-linecap="round"/>` +
+    `</g>` +
+    `<g transform="rotate(${angle2.toFixed(1)} ${center} ${center})" ` +
+    `fill="none" stroke="${color}">` +
+    `<circle cx="${center}" cy="${center}" r="43" stroke-opacity="0.35" ` +
+    `stroke-width="6" stroke-dasharray="11 27" stroke-linecap="round"/>` +
+    `</g>` +
+    `<circle cx="${center}" cy="${center}" r="30" fill="${color}" ` +
+    `opacity="${state === "idle" ? 0.12 : 0.22}" filter="url(#glow)"/>` +
+    `<circle cx="${center}" cy="${center}" r="24" fill="${color}" ` +
+    `opacity="0.18"/>` +
+    `<circle cx="${center}" cy="${center}" r="16" fill="${color}"/>` +
+    `<circle cx="${center}" cy="${center}" r="16" fill="none" ` +
+    `stroke="${shade(color, 45)}" stroke-width="2" opacity="0.7"/>` +
+    `${label}</svg>`
+  );
+}
+
+function svgDataUri(svg) {
+  return (
+    "data:image/svg+xml;base64," + Buffer.from(svg, "utf8").toString("base64")
+  );
+}
 
 function send(event, context, payload) {
   if (socket) socket.send({ event, context, payload });
 }
 
-function setTitle(context, title) {
-  send("setTitle", context, { title, target: 0 });
-}
-
-function placeholder(uuid) {
-  const def = ACTIONS[uuid];
-  return `${def ? def.label : "JARVIS"}\n…`;
-}
-
-function titleFor(uuid, settings, status) {
-  if (!status || status.ok === false) {
-    return `${ACTIONS[uuid]?.label || "JARVIS"}\nOFFLINE`;
-  }
-  switch (uuid) {
-    case "com.jarvis.control.mute":
-      return `MUTE\n${status.muted ? "ON" : "OFF"}`;
-    case "com.jarvis.control.handsfree":
-      return `HANDS\n${status.handsFree ? "ON" : "OFF"}`;
-    case "com.jarvis.control.voice":
-      return `VOICE\n${status.listening ? "LISTEN" : "READY"}`;
-    case "com.jarvis.control.hud":
-      return `HUD\n${status.hudVisible ? "ON" : "OFF"}`;
-    case "com.jarvis.control.main":
-      return "MAIN";
-    default: {
-      const name = (settings && settings.label) || "JARVIS";
-      return name;
-    }
-  }
-}
-
-async function refreshKey(context) {
+function renderKey(context, now) {
   const entry = keys.get(context);
   if (!entry) return;
-  const status = await request("/status");
-  const current = keys.get(context);
-  if (!current) return;
-  setTitle(context, titleFor(entry.uuid, entry.settings, status));
+  const settings = settingsFor(entry.uuid, entry.settings);
+  const view = deriveView(entry.uuid, latestStatus);
+  const text = settings.label || view.text;
+  const svg =
+    settings.template === "arc"
+      ? arcSvg({
+          background: settings.background,
+          text,
+          state: view.state,
+          phase: now,
+          showLabel: settings.showLabel,
+        })
+      : iconSvg({
+          icon: settings.icon,
+          accent: settings.accent,
+          background: settings.background,
+          text,
+          stateColor: view.stateColor,
+          showLabel: settings.showLabel,
+        });
+  const image = svgDataUri(svg);
+  if (settings.template !== "arc" && entry.lastImage === image) return;
+  entry.lastImage = image;
+  send("setImage", context, { image });
 }
 
-function refreshAll() {
-  keys.forEach((_, context) => {
-    void refreshKey(context);
-  });
+function renderAll() {
+  const now = Date.now();
+  keys.forEach((_, context) => renderKey(context, now));
 }
+
+async function refreshStatus() {
+  latestStatus = await request("/status");
+  renderAll();
+}
+
+/* ------------------------------------------------------------------ */
+/* Stream Deck events                                                  */
+/* ------------------------------------------------------------------ */
 
 function actionNameFor(uuid, settings) {
   if (uuid === "com.jarvis.control.custom") {
@@ -283,16 +592,16 @@ function handleMessage(message) {
         token: "",
         ...(message.payload && message.payload.settings),
       };
-      refreshAll();
+      void refreshStatus();
       break;
     case "willAppear": {
       const uuid = message.action;
       keys.set(message.context, {
         uuid,
         settings: (message.payload && message.payload.settings) || {},
+        lastImage: null,
       });
-      setTitle(message.context, placeholder(uuid));
-      void refreshKey(message.context);
+      renderKey(message.context, Date.now());
       break;
     }
     case "willDisappear":
@@ -302,7 +611,8 @@ function handleMessage(message) {
       const entry = keys.get(message.context);
       if (entry) {
         entry.settings = (message.payload && message.payload.settings) || {};
-        void refreshKey(message.context);
+        entry.lastImage = null;
+        renderKey(message.context, Date.now());
       }
       break;
     }
@@ -312,13 +622,15 @@ function handleMessage(message) {
       const name = actionNameFor(uuid, entry && entry.settings);
       if (name) {
         void callAction(name).finally(() => {
-          setTimeout(() => void refreshKey(message.context), 150);
+          setTimeout(() => {
+            void refreshStatus();
+          }, 150);
         });
       }
       break;
     }
     case "systemDidWakeUp":
-      refreshAll();
+      void refreshStatus();
       break;
     default:
       break;
@@ -335,6 +647,17 @@ function start() {
   const registerEvent = args["-registerEvent"];
   if (!port || !pluginUUID) return;
 
+  if (!animTimer) {
+    animTimer = setInterval(() => {
+      const now = Date.now();
+      keys.forEach((entry, context) => {
+        if (settingsFor(entry.uuid, entry.settings).template === "arc") {
+          renderKey(context, now);
+        }
+      });
+    }, ANIM_MS);
+  }
+
   const boot = () => {
     let registered = false;
     socket = connectWebSocket(
@@ -345,12 +668,14 @@ function start() {
         socket.send({ event: registerEvent, uuid: pluginUUID });
         socket.send({ event: "getGlobalSettings", context: pluginUUID });
         if (!refreshTimer) {
-          refreshTimer = setInterval(refreshAll, REFRESH_MS);
+          refreshTimer = setInterval(() => {
+            void refreshStatus();
+          }, REFRESH_MS);
         }
+        void refreshStatus();
       },
       handleMessage,
       () => {
-        // Stream Deck restarted or dropped the socket: reconnect shortly.
         setTimeout(boot, 1500);
       },
     );

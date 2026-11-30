@@ -17,6 +17,7 @@ const COLORS = {
   hud: [192, 132, 252],
   main: [251, 191, 36],
   custom: [148, 163, 184],
+  reactor: [124, 249, 255],
 };
 
 const CRC_TABLE = (() => {
