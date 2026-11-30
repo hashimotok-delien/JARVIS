@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { MotionConfig, motion } from "framer-motion";
 import { Mic, Maximize2, Pin, Volume2, VolumeX, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -10,6 +10,7 @@ import {
   isTauri,
   requestVoiceToggle,
   saveHudGeometry,
+  setHudHitRegions,
   setHudPinned,
   toggleMainWindow,
 } from "../../lib/ipc/app";
@@ -76,6 +77,7 @@ function WaveBars({ active }: { active: boolean }) {
 
 export default function HudOverlay() {
   const settings = useSettings();
+  const rootRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<HudState>("idle");
   const [detail, setDetail] = useState<string | null>(null);
   const [subtitle, setSubtitle] = useState("");
@@ -217,6 +219,48 @@ export default function HudOverlay() {
     };
   }, []);
 
+  // Report the clickable control rectangles so the native hit test can keep
+  // them usable while click-through is enabled.
+  useEffect(() => {
+    if (!isTauri) return;
+    let frame = 0;
+    let last = "";
+    const report = () => {
+      frame = 0;
+      const rects = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-hud-hit]"),
+      )
+        .map((element) => element.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .map((rect) => ({
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
+        }));
+      const key = JSON.stringify(rects);
+      if (key === last) return;
+      last = key;
+      void setHudHitRegions(rects);
+    };
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(report);
+    };
+
+    schedule();
+    const observer = new ResizeObserver(schedule);
+    if (rootRef.current) observer.observe(rootRef.current);
+    window.addEventListener("resize", schedule);
+    const timer = window.setInterval(schedule, 800);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.clearInterval(timer);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, []);
+
   // Usage: refresh once a minute while the dashboard is visible.
   useEffect(() => {
     if (!expanded || !settings?.hud.showUsage) return;
@@ -304,6 +348,7 @@ export default function HudOverlay() {
   return (
     <MotionConfig reducedMotion={staticMode ? "always" : "user"}>
     <div
+      ref={rootRef}
       className="flex h-full w-full items-center justify-center p-2"
       style={
         {
@@ -351,6 +396,7 @@ export default function HudOverlay() {
             <button
               type="button"
               onClick={togglePinned}
+              data-hud-hit=""
               aria-label={pinned ? "固定を解除" : "HUDを固定"}
               title={
                 pinned
@@ -368,6 +414,7 @@ export default function HudOverlay() {
             <button
               type="button"
               onClick={() => void toggleMainWindow()}
+              data-hud-hit=""
               aria-label="メインウィンドウの表示切替"
               title="メインウィンドウを表示 / 隠す"
               className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent)]"
@@ -377,6 +424,7 @@ export default function HudOverlay() {
             <button
               type="button"
               onClick={close}
+              data-hud-hit=""
               aria-label="HUDを閉じる"
               className="rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -442,6 +490,7 @@ export default function HudOverlay() {
               <button
                 type="button"
                 onClick={() => void requestVoiceToggle()}
+                data-hud-hit=""
                 title={listening ? "聞き取りを停止" : "音声入力"}
                 className={`rounded-md border p-1 transition ${
                   listening
@@ -454,6 +503,7 @@ export default function HudOverlay() {
               <button
                 type="button"
                 onClick={() => void toggleMute()}
+                data-hud-hit=""
                 title={muted ? "ミュート解除" : "ミュート"}
                 className={`rounded-md border p-1 transition ${
                   muted
@@ -468,6 +518,7 @@ export default function HudOverlay() {
                 <button
                   type="button"
                   onClick={toggleHandsFree}
+                  data-hud-hit=""
                   title="ハンズフリーをOFF"
                   className="rounded-full border border-[var(--accent-dim)] px-1.5 py-0.5 text-[9px] text-[var(--accent)] transition hover:border-[var(--error)]/60 hover:text-[var(--error)]"
                 >
@@ -478,6 +529,7 @@ export default function HudOverlay() {
                 <button
                   type="button"
                   onClick={toggleHandsFree}
+                  data-hud-hit=""
                   title="ハンズフリーをON"
                   className="rounded-full border border-[var(--border-strong)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] transition hover:text-[var(--accent)]"
                 >
@@ -506,6 +558,7 @@ export default function HudOverlay() {
           <div
             role="separator"
             aria-label="サイズ変更"
+            data-hud-hit=""
             title="ドラッグでサイズ変更"
             onPointerDown={(event) => {
               event.preventDefault();

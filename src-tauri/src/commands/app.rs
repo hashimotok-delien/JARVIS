@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State,
 };
@@ -275,6 +277,26 @@ pub fn toggle_quick(app: AppHandle) -> bool {
     toggle_quick_window(&app)
 }
 
+pub fn set_mute_impl(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let settings = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "データベースのロックに失敗".to_string())?;
+        let mut settings = db::load_settings(&conn);
+        if settings.tts.enabled == enabled {
+            return Ok(());
+        }
+        settings.tts.enabled = enabled;
+        db::save_settings(&conn, &settings)?;
+        settings
+    };
+
+    events::emit(app, events::SETTINGS_CHANGED, settings);
+    Ok(())
+}
+
 pub fn toggle_mute_impl(app: &AppHandle) -> Result<bool, String> {
     let state = app.state::<AppState>();
     let settings = {
@@ -418,6 +440,13 @@ pub fn flush_hud_geometry(app: &AppHandle) {
 }
 
 pub fn apply_hud_options(app: &AppHandle, settings: &Settings) {
+    let state = app.state::<AppState>();
+    state
+        .hud_click_through
+        .store(settings.hud.click_through, Ordering::Relaxed);
+    state
+        .hud_ignore_applied
+        .store(settings.hud.click_through, Ordering::Relaxed);
     if let Some(hud) = app.get_webview_window("hud") {
         if let Err(error) = hud.set_ignore_cursor_events(settings.hud.click_through) {
             crate::log_message(
@@ -619,16 +648,24 @@ pub fn set_hands_free(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    let mut settings = crate::commands::read_settings(&state);
+    set_hands_free_impl(&app, &state, enabled)
+}
+
+pub fn set_hands_free_impl(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut settings = crate::commands::read_settings(state);
     if settings.stt.hands_free == enabled {
         return Ok(());
     }
     settings.stt.hands_free = enabled;
     {
-        let conn = crate::commands::lock_db(&state)?;
+        let conn = crate::commands::lock_db(state)?;
         db::save_settings(&conn, &settings)?;
     }
-    events::emit(&app, events::SETTINGS_CHANGED, settings);
+    events::emit(app, events::SETTINGS_CHANGED, settings);
     Ok(())
 }
 
@@ -670,6 +707,10 @@ pub fn show_main_window(app: AppHandle) {
 /// Show the main window if it is hidden or minimized, otherwise hide it.
 #[tauri::command]
 pub fn toggle_main_window(app: AppHandle) {
+    toggle_main_window_impl(&app);
+}
+
+pub fn toggle_main_window_impl(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -681,5 +722,141 @@ pub fn toggle_main_window(app: AppHandle) {
         }
         return;
     }
-    show_main(&app);
+    show_main(app);
+}
+
+/// Store the interactive HUD rectangles reported by the webview.
+#[tauri::command]
+pub fn set_hud_hit_regions(
+    state: State<'_, AppState>,
+    regions: Vec<crate::models::HudHitRect>,
+) {
+    if let Ok(mut slot) = state.hud_hit_regions.lock() {
+        *slot = regions;
+    }
+}
+
+#[cfg(windows)]
+fn cursor_position() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut point = POINT { x: 0, y: 0 };
+    let ok = unsafe { GetCursorPos(&mut point) };
+    if ok == 0 {
+        None
+    } else {
+        Some((point.x, point.y))
+    }
+}
+
+/// Whether a physical cursor position falls inside any CSS-pixel rectangle.
+fn point_in_regions(
+    cursor: (f64, f64),
+    origin: (f64, f64),
+    scale: f64,
+    regions: &[crate::models::HudHitRect],
+) -> bool {
+    regions.iter().any(|region| {
+        let left = origin.0 + region.x * scale;
+        let top = origin.1 + region.y * scale;
+        let right = left + region.width * scale;
+        let bottom = top + region.height * scale;
+        cursor.0 >= left && cursor.0 <= right && cursor.1 >= top && cursor.1 <= bottom
+    })
+}
+
+/// Keep HUD buttons usable while click-through is enabled.
+///
+/// With `ignore_cursor_events` the webview receives no mouse events, so the
+/// hit test has to run natively: when the pointer sits inside a reported
+/// interactive rectangle the window becomes clickable, otherwise it passes
+/// clicks through again.
+pub fn poll_hud_hit_test(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.hud_click_through.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(hud) = app.get_webview_window("hud") else {
+        return;
+    };
+    if !hud.is_visible().unwrap_or(false) {
+        return;
+    }
+    #[cfg(windows)]
+    let inside = {
+        let Ok(origin) = hud.inner_position() else {
+            return;
+        };
+        let scale = hud.scale_factor().unwrap_or(1.0);
+        let Some(cursor) = cursor_position() else {
+            return;
+        };
+        let regions = state
+            .hud_hit_regions
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_default();
+        point_in_regions(
+            (cursor.0 as f64, cursor.1 as f64),
+            (origin.x as f64, origin.y as f64),
+            scale,
+            &regions,
+        )
+    };
+    #[cfg(not(windows))]
+    let inside = true;
+
+    let desired_ignore = !inside;
+    if state
+        .hud_ignore_applied
+        .swap(desired_ignore, Ordering::Relaxed)
+        != desired_ignore
+    {
+        if let Err(error) = hud.set_ignore_cursor_events(desired_ignore) {
+            crate::log_message(
+                "ERROR",
+                "window",
+                &format!("HUD hit-test click-through: {error}"),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::point_in_regions;
+    use crate::models::HudHitRect;
+
+    fn region(x: f64, y: f64, width: f64, height: f64) -> HudHitRect {
+        HudHitRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn point_inside_region_is_hit() {
+        let regions = [region(10.0, 10.0, 20.0, 20.0)];
+        // origin 100,50 -> region occupies physical 110..130 / 60..80.
+        assert!(point_in_regions((120.0, 70.0), (100.0, 50.0), 1.0, &regions));
+        assert!(point_in_regions((110.0, 60.0), (100.0, 50.0), 1.0, &regions));
+        assert!(!point_in_regions((100.0, 70.0), (100.0, 50.0), 1.0, &regions));
+        assert!(!point_in_regions((131.0, 70.0), (100.0, 50.0), 1.0, &regions));
+    }
+
+    #[test]
+    fn scaled_regions_use_physical_pixels() {
+        let regions = [region(10.0, 10.0, 20.0, 20.0)];
+        // 150% scale -> 15..45 / 15..45 offset by origin.
+        assert!(point_in_regions((120.0, 70.0), (100.0, 50.0), 1.5, &regions));
+        assert!(!point_in_regions((113.0, 70.0), (100.0, 50.0), 1.5, &regions));
+    }
+
+    #[test]
+    fn empty_regions_never_hit() {
+        assert!(!point_in_regions((0.0, 0.0), (0.0, 0.0), 1.0, &[]));
+    }
 }

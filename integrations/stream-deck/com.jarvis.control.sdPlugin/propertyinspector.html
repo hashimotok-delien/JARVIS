@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>J.A.R.V.I.S. Control</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 12px;
+        font-family: system-ui, sans-serif;
+        font-size: 12px;
+        color: #dbe7f3;
+        background: #16202b;
+      }
+      label {
+        display: block;
+        margin-bottom: 10px;
+        color: #9db4c9;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        margin-top: 4px;
+        padding: 6px 8px;
+        border: 1px solid #2a3f52;
+        border-radius: 6px;
+        background: #0f1a24;
+        color: #e6f2fb;
+      }
+      #custom {
+        display: none;
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid #24384a;
+      }
+      p {
+        margin: 12px 0 0;
+        color: #6b8299;
+        line-height: 1.6;
+      }
+      code {
+        color: #00e5ff;
+      }
+    </style>
+  </head>
+  <body>
+    <label>
+      J.A.R.V.I.S. の制御 URL
+      <input id="baseUrl" type="text" placeholder="http://127.0.0.1:47822" />
+    </label>
+    <label>
+      トークン（設定していない場合は空欄）
+      <input id="token" type="text" placeholder="任意の合言葉" />
+    </label>
+
+    <div id="custom">
+      <label>
+        アクション名
+        <input id="actionName" type="text" list="actionList" />
+      </label>
+      <datalist id="actionList">
+        <option value="toggle_mute"></option>
+        <option value="mute_on"></option>
+        <option value="mute_off"></option>
+        <option value="toggle_hands_free"></option>
+        <option value="hands_free_on"></option>
+        <option value="hands_free_off"></option>
+        <option value="voice_toggle"></option>
+        <option value="toggle_hud"></option>
+        <option value="show_main"></option>
+        <option value="toggle_main"></option>
+      </datalist>
+      <label>
+        ボタンに表示する名前
+        <input id="labelText" type="text" placeholder="JARVIS" />
+      </label>
+    </div>
+
+    <p>
+      JARVIS の「設定 &gt; 連携 / Stream Deck」で
+      ローカル制御 API を有効にしてください。
+      URL の例: <code>http://127.0.0.1:47822</code>
+    </p>
+
+    <script>
+      let websocket = null;
+      let inspectorUUID = null;
+      let actionUUID = null;
+
+      function connectElgatoStreamDeckSocket(
+        inPort,
+        inPropertyInspectorUUID,
+        inRegisterEvent,
+        inInfo,
+        inActionInfo,
+      ) {
+        inspectorUUID = inPropertyInspectorUUID;
+        let info = {};
+        try {
+          info = JSON.parse(inActionInfo);
+        } catch {
+          info = {};
+        }
+        actionUUID = info.action;
+        const settings = (info.payload && info.payload.settings) || {};
+
+        if (actionUUID === "com.jarvis.control.custom") {
+          document.getElementById("custom").style.display = "block";
+          document.getElementById("actionName").value =
+            settings.action || "toggle_mute";
+          document.getElementById("labelText").value = settings.label || "";
+        }
+
+        websocket = new WebSocket("ws://127.0.0.1:" + inPort);
+        websocket.onopen = () => {
+          websocket.send(
+            JSON.stringify({
+              event: inRegisterEvent,
+              uuid: inspectorUUID,
+            }),
+          );
+          websocket.send(
+            JSON.stringify({
+              event: "getGlobalSettings",
+              context: inspectorUUID,
+            }),
+          );
+        };
+        websocket.onmessage = (event) => {
+          let message = {};
+          try {
+            message = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          if (message.event !== "didReceiveGlobalSettings") return;
+          const values = (message.payload && message.payload.settings) || {};
+          document.getElementById("baseUrl").value =
+            values.baseUrl || "http://127.0.0.1:47822";
+          document.getElementById("token").value = values.token || "";
+        };
+      }
+
+      function saveGlobalSettings() {
+        if (!websocket || websocket.readyState !== 1) return;
+        websocket.send(
+          JSON.stringify({
+            event: "setGlobalSettings",
+            context: inspectorUUID,
+            payload: {
+              baseUrl:
+                document.getElementById("baseUrl").value.trim() ||
+                "http://127.0.0.1:47822",
+              token: document.getElementById("token").value.trim(),
+            },
+          }),
+        );
+      }
+
+      function saveActionSettings() {
+        if (!websocket || websocket.readyState !== 1) return;
+        if (actionUUID !== "com.jarvis.control.custom") return;
+        websocket.send(
+          JSON.stringify({
+            event: "setSettings",
+            context: inspectorUUID,
+            payload: {
+              action:
+                document.getElementById("actionName").value.trim() ||
+                "toggle_mute",
+              label: document.getElementById("labelText").value.trim(),
+            },
+          }),
+        );
+      }
+
+      document
+        .getElementById("baseUrl")
+        .addEventListener("input", saveGlobalSettings);
+      document
+        .getElementById("token")
+        .addEventListener("input", saveGlobalSettings);
+      document
+        .getElementById("actionName")
+        .addEventListener("input", saveActionSettings);
+      document
+        .getElementById("labelText")
+        .addEventListener("input", saveActionSettings);
+    </script>
+  </body>
+</html>

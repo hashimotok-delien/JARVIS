@@ -1,0 +1,109 @@
+{
+  "SDKVersion": 2,
+  "Name": "J.A.R.V.I.S. Control",
+  "Version": "1.0.0",
+  "Author": "hashimotok0808",
+  "Description": "J.A.R.V.I.S. のミュート・ハンズフリー・音声入力・HUD を Stream Deck から操作します。",
+  "Category": "J.A.R.V.I.S.",
+  "Icon": "assets/plugin",
+  "CodePath": "plugin.js",
+  "PropertyInspectorPath": "propertyinspector.html",
+  "Nodejs": {
+    "Version": "20"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Software": {
+    "MinimumVersion": "6.0"
+  },
+  "Actions": [
+    {
+      "Name": "ミュート切替",
+      "UUID": "com.jarvis.control.mute",
+      "Icon": "assets/action-mute",
+      "Tooltip": "読み上げ（TTS）をミュート / 解除します",
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "assets/key-mute",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
+      "Name": "ハンズフリー切替",
+      "UUID": "com.jarvis.control.handsfree",
+      "Icon": "assets/action-handsfree",
+      "Tooltip": "ハンズフリー（VAD 自動ターン交代）を切り替えます",
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "assets/key-handsfree",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
+      "Name": "音声入力",
+      "UUID": "com.jarvis.control.voice",
+      "Icon": "assets/action-voice",
+      "Tooltip": "音声入力の開始 / 停止を切り替えます",
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "assets/key-voice",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
+      "Name": "HUD 表示切替",
+      "UUID": "com.jarvis.control.hud",
+      "Icon": "assets/action-hud",
+      "Tooltip": "HUD オーバーレイの表示 / 非表示を切り替えます",
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "assets/key-hud",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
+      "Name": "メインウィンドウ表示",
+      "UUID": "com.jarvis.control.main",
+      "Icon": "assets/action-main",
+      "Tooltip": "メインウィンドウの表示 / 非表示を切り替えます",
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "assets/key-main",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    },
+    {
+      "Name": "カスタムアクション",
+      "UUID": "com.jarvis.control.custom",
+      "Icon": "assets/action-custom",
+      "Tooltip": "任意の制御アクションを実行します（設定でアクション名を指定）",
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "assets/key-custom",
+          "TitleAlignment": "middle",
+          "FontSize": "12"
+        }
+      ]
+    }
+  ]
+}

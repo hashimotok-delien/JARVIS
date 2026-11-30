@@ -43,8 +43,29 @@ export async function setHudPriority(foreground: boolean): Promise<void> {
   }
 }
 
-/** Persist the HUD geometry after the user drags or resizes it. */
-export async function saveHudGeometry(
+export interface HudHitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Report which HUD rectangles stay clickable while click-through is on.
+ * Coordinates are CSS pixels relative to the webview viewport.
+ */
+export async function setHudHitRegions(
+  regions: HudHitRect[],
+): Promise<void> {
+  if (!isTauri) return;
+  try {
+    await invoke("set_hud_hit_regions", { regions });
+  } catch (error) {
+    void logError("set_hud_hit_regions", error);
+  }
+}
+
+/** Persist the HUD geometry after the user drags or resizes it. */export async function saveHudGeometry(
   x: number,
   y: number,
   width: number,

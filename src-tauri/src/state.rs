@@ -39,6 +39,15 @@ pub struct AppState {
     pub asr_worker: Mutex<Option<SpeechWorker>>,
     /// Services spawned by JARVIS (owned) keyed by configured name.
     pub services: Mutex<HashMap<String, std::process::Child>>,
+    /// Whether the HUD is currently in click-through mode (cached for the
+    /// hit-test loop so it never has to read the database).
+    pub hud_click_through: AtomicBool,
+    /// Interactive HUD rectangles reported by the webview.
+    pub hud_hit_regions: Mutex<Vec<crate::models::HudHitRect>>,
+    /// The ignore-cursor-events value last pushed to the HUD window.
+    pub hud_ignore_applied: AtomicBool,
+    /// Loopback control server for Stream Deck / automation.
+    pub control: Mutex<Option<crate::control::ControlServer>>,
 }
 
 impl AppState {
@@ -54,6 +63,10 @@ impl AppState {
             hud_dirty: Mutex::new(None),
             asr_worker: Mutex::new(None),
             services: Mutex::new(HashMap::new()),
+            hud_click_through: AtomicBool::new(false),
+            hud_hit_regions: Mutex::new(Vec::new()),
+            hud_ignore_applied: AtomicBool::new(false),
+            control: Mutex::new(None),
         }
     }
 }

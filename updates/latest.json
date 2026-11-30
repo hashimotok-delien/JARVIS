@@ -1,7 +1,7 @@
 {
-  "version": "0.5.3",
-  "releasedAt": "2026-11-28",
-  "notes": "OpenCodeをネイティブAPI（/api/experimental/generate/text）に接続、HUDのサイズ変更が効かない問題と、音声入力で物音の書き起こしや1文字の誤認識を発話として送ってしまう問題を修正、接続テストの誤判定を修正",
-  "installer": "JARVIS_0.5.3_x64-setup.exe",
+  "version": "0.5.4",
+  "releasedAt": "2026-12-01",
+  "notes": "Stream Deck / 自動化向けのローカル制御APIとプラグインを追加。HUDをクリック透過にしていてもミュート・ハンズフリー・音声入力などのボタンを押せるように改善",
+  "installer": "JARVIS_0.5.4_x64-setup.exe",
   "url": ""
 }

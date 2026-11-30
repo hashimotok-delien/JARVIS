@@ -74,6 +74,11 @@ export const DEFAULT_SETTINGS: SettingsPayload = {
     weatherLon: 139.7671,
   },
   startMinimized: false,
+  streamDeck: {
+    enabled: false,
+    port: 47822,
+    token: "",
+  },
   tools: {
     enabled: true,
     webSearch: true,

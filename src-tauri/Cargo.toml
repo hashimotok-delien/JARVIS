@@ -1,6 +1,6 @@
 [package]
 name = "jarvis"
-version = "0.5.3"
+version = "0.5.4"
 description = "J.A.R.V.I.S. - AI conversation desktop app"
 authors = ["hashimotok0808"]
 edition = "2024"
@@ -26,7 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 futures-util = "0.3.34"
-tokio = { version = "1.54.1", features = ["sync", "process", "time", "rt", "macros", "fs", "io-util"] }
+tokio = { version = "1.54.1", features = ["sync", "process", "time", "rt", "macros", "fs", "io-util", "net"] }
 base64 = "0.23.1"
 uuid = { version = "1.29.3", features = ["v4"] }
 windows-sys = { version = "0.61.2", features = [

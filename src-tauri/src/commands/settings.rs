@@ -47,6 +47,7 @@ pub fn save_settings(
         db::save_settings(&conn, &settings)?;
     }
     crate::commands::app::apply_hud_options(&app, &settings);
+    crate::control::apply(&app, &settings);
     events::emit(&app, events::SETTINGS_CHANGED, settings.clone());
     Ok(crate::commands::settings_payload(&app))
 }

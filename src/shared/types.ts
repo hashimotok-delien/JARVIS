@@ -231,6 +231,13 @@ export interface HudSettings {
   weatherLon: number;
 }
 
+export interface StreamDeckSettings {
+  enabled: boolean;
+  port: number;
+  /** Optional shared secret; empty means loopback-only without auth. */
+  token: string;
+}
+
 export interface SystemStats {
   cpu: number;
   memUsed: number;
@@ -264,6 +271,7 @@ export interface Settings {
   tts: TtsSettings;
   stt: SttSettings;
   hud: HudSettings;
+  streamDeck: StreamDeckSettings;
   startMinimized: boolean;
   tools: ToolSettings;
   memory: MemorySettings;

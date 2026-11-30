@@ -1,4 +1,5 @@
 mod commands;
+mod control;
 mod db;
 mod events;
 mod models;
@@ -334,6 +335,7 @@ pub fn run() {
             commands::app::save_hud_geometry,
             commands::app::set_hud_pinned,
             commands::app::set_hands_free,
+            commands::app::set_hud_hit_regions,
             commands::app::get_hud_geometry,
             commands::app::show_main_window,
             commands::app::toggle_main_window,
@@ -417,6 +419,7 @@ pub fn run() {
 
             let settings = commands::read_settings_from(handle);
             commands::app::apply_hud_options(handle, &settings);
+            control::apply(handle, &settings);
 
             // Track the HUD geometry natively. The webview can miss move
             // events while the OS drag loop runs, which used to reset the
@@ -461,6 +464,21 @@ pub fn run() {
             crate::speech::stt::warm_up(handle);
             services::start_auto(handle);
 
+            // Keep click-through usable: buttons stay clickable because the
+            // native hit test flips ignore-cursor-events per pointer position.
+            let hit_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker =
+                    tokio::time::interval(std::time::Duration::from_millis(30));
+                ticker.set_missed_tick_behavior(
+                    tokio::time::MissedTickBehavior::Skip,
+                );
+                loop {
+                    ticker.tick().await;
+                    commands::app::poll_hud_hit_test(&hit_handle);
+                }
+            });
+
             // Debug-only hook used by the smoke test to exercise graceful exit.
             #[cfg(debug_assertions)]
             if let Ok(value) = std::env::var("JARVIS_DEBUG_EXIT_MS") {
@@ -495,6 +513,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 // Persist the final HUD spot before the process goes away.
                 commands::app::flush_hud_geometry(app_handle);
+                control::stop(app_handle);
                 services::stop_all(app_handle);
             }
         }),

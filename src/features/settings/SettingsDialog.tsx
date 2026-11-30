@@ -26,6 +26,7 @@ import {
   backupDatabase,
   exportAll,
   getHudGeometry,
+  writeClipboardText,
 } from "../../lib/ipc/assistant";
 import { logError } from "../../lib/logging";
 import { pickFile, pickFolder } from "../../lib/ipc/dialog";
@@ -81,6 +82,7 @@ function toDraft(source: Settings): Settings {
     tts: { ...source.tts },
     stt: { ...source.stt },
     hud: { ...source.hud },
+    streamDeck: { ...source.streamDeck },
     startMinimized: source.startMinimized,
     tools: {
       ...source.tools,
@@ -172,6 +174,7 @@ const SETTINGS_SECTIONS = [
   { id: "display", label: "表示 / 通知" },
   { id: "data", label: "データ" },
   { id: "window", label: "ウィンドウ" },
+  { id: "stream-deck", label: "連携 / Stream Deck" },
   { id: "update", label: "アップデート" },
 ];
 
@@ -194,6 +197,118 @@ function Section({
       </h4>
       {children}
     </section>
+  );
+}
+
+function StreamDeckSection({
+  draft,
+  patch,
+  setMessage,
+}: {
+  draft: Settings;
+  patch: (changes: Partial<Settings>) => void;
+  setMessage: (message: string | null) => void;
+}) {
+  const config = draft.streamDeck;
+  const base = `http://127.0.0.1:${config.port}`;
+  const query = config.token
+    ? `?token=${encodeURIComponent(config.token)}`
+    : "";
+  const actions = [
+    ["toggle_mute", "ミュート切替"],
+    ["toggle_hands_free", "ハンズフリー切替"],
+    ["voice_toggle", "音声入力"],
+    ["toggle_hud", "HUD 表示切替"],
+    ["show_main", "メイン表示"],
+  ] as const;
+  const copy = (text: string) => {
+    void writeClipboardText(text)
+      .then(() => setMessage("クリップボードにコピーしました"))
+      .catch((error) => void logError("copy_control_url", error));
+  };
+
+  return (
+    <Section id="settings-stream-deck" title="連携（Stream Deck）">
+      <Row label="ローカル制御 API" hint="127.0.0.1 のみ">
+        <Switch
+          checked={config.enabled}
+          onChange={(enabled) =>
+            patch({ streamDeck: { ...config, enabled } })
+          }
+        />
+      </Row>
+      <Row label="ポート" hint={base}>
+        <input
+          type="number"
+          min="1024"
+          max="65535"
+          value={config.port}
+          onChange={(event) =>
+            patch({
+              streamDeck: { ...config, port: Number(event.target.value) },
+            })
+          }
+          className={`${INPUT_CLASS} w-[100px]`}
+        />
+      </Row>
+      <Row label="トークン" hint="空なら認証なし">
+        <input
+          type="text"
+          value={config.token}
+          onChange={(event) =>
+            patch({ streamDeck: { ...config, token: event.target.value } })
+          }
+          placeholder="任意の合言葉"
+          className={`${INPUT_CLASS} w-[150px]`}
+        />
+      </Row>
+      <div className="flex flex-wrap gap-1.5 pt-1">
+        <button
+          type="button"
+          onClick={() => copy(`${base}/`)}
+          className="rounded-md border border-[var(--border-strong)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
+        >
+          操作ページをコピー
+        </button>
+        <button
+          type="button"
+          onClick={() => copy(`${base}/status${query}`)}
+          className="rounded-md border border-[var(--border-strong)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
+        >
+          状態URLをコピー
+        </button>
+      </div>
+      <div className="space-y-1 pt-2">
+        {actions.map(([action, label]) => (
+          <div
+            key={action}
+            className="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] px-2 py-1"
+          >
+            <span className="truncate text-[10px] text-[var(--text-secondary)]">
+              {label}
+              <code className="ml-1 text-[9px] text-[var(--text-muted)]">
+                /action/{action}
+              </code>
+            </span>
+            <button
+              type="button"
+              onClick={() => copy(`${base}/action/${action}${query}`)}
+              className="shrink-0 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] hover:text-[var(--accent)]"
+            >
+              コピー
+            </button>
+          </div>
+        ))}
+      </div>
+      <p className="pt-1 text-[10px] leading-relaxed text-[var(--text-muted)]">
+        Stream Deck プラグインは
+        <code className="mx-1 text-[var(--accent)]">
+          integrations/stream-deck
+        </code>
+        に同梱しています。無効時はポートを解放します。
+        変更は保存後に反映されます。
+      </p>
+    </Section>
   );
 }
 
@@ -2142,6 +2257,12 @@ export default function SettingsDialog({
               />
             </Row>
           </Section>
+
+          <StreamDeckSection
+            draft={draft}
+            patch={patch}
+            setMessage={setMessage}
+          />
 
           <Section id="settings-update" title="アップデート">
             <Row label="現在のバージョン">

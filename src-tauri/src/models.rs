@@ -306,6 +306,39 @@ impl Default for HudSettings {
     }
 }
 
+/// Local control API used by Stream Deck and other automation tools.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StreamDeckSettings {
+    /// Run the loopback control server.
+    pub enabled: bool,
+    /// TCP port bound on 127.0.0.1.
+    pub port: u16,
+    /// Optional shared secret; empty means "no auth" (loopback only).
+    pub token: String,
+}
+
+impl Default for StreamDeckSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 47822,
+            token: String::new(),
+        }
+    }
+}
+
+/// A clickable rectangle inside the HUD, in CSS pixels relative to the
+/// webview viewport. Used to keep buttons usable while click-through is on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudHitRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpServer {
@@ -471,6 +504,7 @@ pub struct Settings {
     pub tts: TtsSettings,
     pub stt: SttSettings,
     pub hud: HudSettings,
+    pub stream_deck: StreamDeckSettings,
     pub start_minimized: bool,
     pub tools: ToolSettings,
     pub memory: MemorySettings,
@@ -490,6 +524,7 @@ impl Default for Settings {
             tts: TtsSettings::default(),
             stt: SttSettings::default(),
             hud: HudSettings::default(),
+            stream_deck: StreamDeckSettings::default(),
             start_minimized: false,
             tools: ToolSettings::default(),
             memory: MemorySettings::default(),
@@ -608,6 +643,14 @@ impl Settings {
         if !is_hex_color(&self.ui.hud_accent) {
             self.ui.hud_accent = "#00e5ff".into();
         }
+        self.stream_deck.port = self.stream_deck.port.clamp(1024, 65535);
+        self.stream_deck.token = self
+            .stream_deck
+            .token
+            .chars()
+            .filter(|character| !character.is_control() && !character.is_whitespace())
+            .take(64)
+            .collect();
         self.hud.width = self.hud.width.clamp(320, 1920);
         self.hud.height = self.hud.height.clamp(160, 1080);
         self.hud.opacity = self.hud.opacity.clamp(0.3, 1.0);
