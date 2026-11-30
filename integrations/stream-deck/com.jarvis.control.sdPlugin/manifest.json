@@ -5,6 +5,7 @@
   "Author": "hashimotok0808",
   "Description": "J.A.R.V.I.S. のミュート・ハンズフリー・音声入力・HUD を Stream Deck から操作します。",
   "Category": "J.A.R.V.I.S.",
+  "CategoryIcon": "assets/plugin",
   "Icon": "assets/plugin",
   "CodePath": "plugin.js",
   "PropertyInspectorPath": "propertyinspector.html",
