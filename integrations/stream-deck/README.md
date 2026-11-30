@@ -24,6 +24,11 @@
 
 Stream Deck を再起動すると、アクション一覧に **J.A.R.V.I.S.** カテゴリが現れます。
 
+> ⚠️ `C:\Program Files\Elgato\StreamDeck\Plugins` にはコピーしないでください。
+> Stream Deck はそこもスキャンするため、同じ UUID のプラグインが 2 つあると
+> `Plugin conflict` になり、すべてのキーが「?」になります。
+> 重複してしまった場合は `fix-duplicate-plugin.ps1` を管理者として実行してください。
+
 ## 3. 使う
 
 アクションをキーにドラッグし、キーを選択して右側の設定を開きます。
@@ -101,6 +106,10 @@ node tools/make-icons.mjs
 
 ## うまく動かないとき
 
+- すべてのキーが「?」になり「プラグインが見つかりません」と出る:
+  `%APPDATA%` と `C:\Program Files\Elgato\StreamDeck\Plugins` の両方に
+  `com.jarvis.control.sdPlugin` が無いか確認してください（重複は `Plugin conflict` の原因）。
+  `fix-duplicate-plugin.ps1` を右クリック →「PowerShell で実行」で解消できます
 - キーが `OFFLINE` と出る: JARVIS が起動しているか、設定で API が ON か確認
 - 認証エラー: トークンの有無と、キーの設定が一致しているか確認
 - ポートが開かない: 別アプリが同じポートを使用していないか確認し、ポートを変更
