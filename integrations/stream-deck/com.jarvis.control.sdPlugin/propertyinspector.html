@@ -137,6 +137,10 @@
       ラベル文字（空なら自動）
       <input id="label" type="text" placeholder="自動" />
     </label>
+    <label class="check" id="stateColorsRow">
+      <input id="stateColors" type="checkbox" checked />
+      状態に応じて色と背景を変える
+    </label>
 
     <div id="custom">
       <h4>カスタム</h4>
@@ -249,6 +253,11 @@
             ? currentSettings.showLabel
             : template !== "arc";
         $("label").value = currentSettings.label || "";
+        $("stateColors").checked =
+          typeof currentSettings.stateColors === "boolean"
+            ? currentSettings.stateColors
+            : true;
+        syncStateColorsVisibility();
         if (isCustom()) {
           $("custom").style.display = "block";
           $("actionName").value =
@@ -306,6 +315,7 @@
           accent: $("accent").value,
           icon: $("icon").value,
           showLabel: $("showLabel").checked,
+          stateColors: $("stateColors").checked,
           label: $("label").value.trim(),
         };
         if (isCustom()) payload.action = $("actionName").value.trim();
@@ -330,11 +340,21 @@
         saveActionSettings();
       }
 
+      function syncStateColorsVisibility() {
+        const row = $("stateColorsRow");
+        if (!row) return;
+        row.style.display = $("template").value === "arc" ? "none" : "flex";
+      }
+
       $("baseUrl").addEventListener("input", saveGlobalSettings);
       $("token").addEventListener("input", saveGlobalSettings);
-      $("template").addEventListener("change", saveActionSettings);
+      $("template").addEventListener("change", () => {
+        syncStateColorsVisibility();
+        saveActionSettings();
+      });
       $("icon").addEventListener("change", saveActionSettings);
       $("showLabel").addEventListener("change", saveActionSettings);
+      $("stateColors").addEventListener("change", saveActionSettings);
       $("label").addEventListener("input", saveActionSettings);
       $("actionName").addEventListener("input", saveActionSettings);
 

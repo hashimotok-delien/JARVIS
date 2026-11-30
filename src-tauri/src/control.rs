@@ -61,7 +61,8 @@ const CONTROL_PAGE: &str = r#"<!doctype html>
         "ミュート: " + (s.muted ? "ON" : "OFF") +
         " / ハンズフリー: " + (s.handsFree ? "ON" : "OFF") +
         " / 音声: " + s.voiceState +
-        " / HUD: " + (s.hudVisible ? "表示" : "非表示");
+        " / HUD: " + (s.hudVisible ? "表示" : "非表示") +
+        " / メイン: " + (s.mainVisible ? "表示" : "非表示");
     } catch (e) {
       document.getElementById("status").textContent = "接続できません";
     }
@@ -386,6 +387,10 @@ fn status_json(app: &AppHandle) -> serde_json::Value {
         .get_webview_window("hud")
         .and_then(|window| window.is_visible().ok())
         .unwrap_or(false);
+    let main_visible = app
+        .get_webview_window("main")
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
 
     serde_json::json!({
         "ok": true,
@@ -396,6 +401,7 @@ fn status_json(app: &AppHandle) -> serde_json::Value {
         "voiceDetail": voice_detail,
         "listening": voice_state == "listening",
         "hudVisible": hud_visible,
+        "mainVisible": main_visible,
         "hudPinned": settings.hud.pinned,
         "clickThrough": settings.hud.click_through,
     })

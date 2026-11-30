@@ -71,6 +71,51 @@ const ACTIONS = {
   },
 };
 
+/** Colour used when a toggle is OFF (grey, muted). */
+const OFF_ACCENT = "#64748b";
+
+/**
+ * Per-action ON/OFF appearance for the icon template.
+ * `read` decides whether the action is currently ON, then the matching style
+ * drives the accent colour, the icon and whether the key is drawn dimmed.
+ * MUTE/VOICE communicate their state through colour instead of grey.
+ */
+const STATE_STYLE = {
+  "com.jarvis.control.mute": {
+    read: (status) => Boolean(status.muted),
+    on: { accent: "#ff5c7a", icon: "volume-x", dim: false },
+    off: { accent: "#34d399", icon: "volume", dim: false },
+  },
+  "com.jarvis.control.handsfree": {
+    read: (status) => Boolean(status.handsFree),
+    on: { accent: "#00e5ff", icon: "radio", dim: false },
+    off: { accent: OFF_ACCENT, icon: "radio", dim: true },
+  },
+  "com.jarvis.control.voice": {
+    read: (status) => Boolean(status.listening),
+    on: { accent: "#34d399", icon: "mic", dim: false },
+    off: { accent: "#00e5ff", icon: "mic", dim: false },
+  },
+  "com.jarvis.control.hud": {
+    read: (status) => Boolean(status.hudVisible),
+    on: { accent: "#c084fc", icon: "monitor", dim: false },
+    off: { accent: OFF_ACCENT, icon: "monitor", dim: true },
+  },
+  "com.jarvis.control.main": {
+    read: (status) => Boolean(status.mainVisible),
+    on: { accent: "#fbbf24", icon: "maximize", dim: false },
+    off: { accent: OFF_ACCENT, icon: "maximize", dim: true },
+  },
+};
+
+function stateStyleFor(uuid, status) {
+  const config = STATE_STYLE[uuid];
+  if (!config || !status || status.ok === false) return null;
+  const on = config.read(status);
+  const style = on ? config.on : config.off;
+  return { on, accent: style.accent, icon: style.icon, dim: style.dim };
+}
+
 /* ------------------------------------------------------------------ */
 /* Minimal WebSocket client (RFC 6455, client -> server frames masked) */
 /* ------------------------------------------------------------------ */
@@ -87,6 +132,7 @@ let latestStatus = {
   handsFree: false,
   listening: false,
   hudVisible: false,
+  mainVisible: false,
 };
 
 function connectWebSocket(port, onOpen, onMessage, onClose) {
@@ -309,6 +355,16 @@ function withAlpha(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+/** Blend two hex colours, returning a hex string (t=0 -> a, t=1 -> b). */
+function mixHex(hexA, hexB, t) {
+  const a = hexToRgb(hexA);
+  const b = hexToRgb(hexB);
+  const mix = (x, y) =>
+    Math.max(0, Math.min(255, Math.round(x + (y - x) * t)));
+  const toHex = (value) => value.toString(16).padStart(2, "0");
+  return `#${toHex(mix(a.r, b.r))}${toHex(mix(a.g, b.g))}${toHex(mix(a.b, b.b))}`;
+}
+
 function escapeXml(text) {
   return String(text)
     .replace(/&/g, "&amp;")
@@ -382,6 +438,8 @@ function settingsFor(uuid, stored) {
       typeof stored.showLabel === "boolean"
         ? stored.showLabel
         : template !== "arc",
+    stateColors:
+      typeof stored.stateColors === "boolean" ? stored.stateColors : true,
     action: stored.action || def.action || "",
   };
 }
@@ -394,10 +452,12 @@ function deriveView(uuid, status) {
       state: "offline",
       stateColor: offline.color,
       text: `${def.label || "JARVIS"} ${offline.label}`,
+      stateStyle: null,
     };
   }
   const state = STATE_META[status.voiceState] ? status.voiceState : "idle";
   const stateColor = STATE_META[state].color;
+  const stateStyle = stateStyleFor(uuid, status);
   let text;
   switch (uuid) {
     case "com.jarvis.control.mute":
@@ -413,7 +473,7 @@ function deriveView(uuid, status) {
       text = `HUD ${status.hudVisible ? "ON" : "OFF"}`;
       break;
     case "com.jarvis.control.main":
-      text = "MAIN";
+      text = `MAIN ${status.mainVisible ? "ON" : "OFF"}`;
       break;
     case "com.jarvis.control.reactor":
       text = `JARVIS ${STATE_META[state].label}`;
@@ -421,29 +481,50 @@ function deriveView(uuid, status) {
     default:
       text = def.label || "JARVIS";
   }
-  return { state, stateColor, text };
+  return { state, stateColor, text, stateStyle };
 }
 
-function iconSvg({ icon, accent, background, text, stateColor, showLabel }) {
+function iconSvg({
+  icon,
+  accent,
+  background,
+  text,
+  stateColor,
+  showLabel,
+  dim,
+}) {
+  // ON: accent-tinted panel and bright icon. OFF: dimmed slate panel.
+  const bgTop = dim
+    ? mixHex(background, "#0e141b", 0.6)
+    : mixHex(background, accent, 0.18);
+  const bgBottom = dim ? shade(bgTop, -8) : shade(background, -14);
+  const border = dim ? withAlpha(OFF_ACCENT, 0.38) : withAlpha(accent, 0.55);
+  const borderWidth = dim ? 1.6 : 2.4;
+  const ringFill = dim ? "rgba(100, 116, 139, 0.06)" : withAlpha(accent, 0.12);
+  const ringStroke = dim
+    ? withAlpha(OFF_ACCENT, 0.2)
+    : withAlpha(accent, 0.32);
+  const iconStroke = dim ? "#8a9aab" : accent;
+  const labelFill = dim ? "#7b8b9a" : "#e6f2fb";
   const label = showLabel
     ? `<text x="72" y="127" text-anchor="middle" ` +
       `font-family="Segoe UI, Arial, sans-serif" font-size="18" ` +
-      `font-weight="600" fill="#d7e9f7">${escapeXml(text)}</text>`
+      `font-weight="600" fill="${labelFill}">${escapeXml(text)}</text>`
     : "";
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" ` +
     `viewBox="0 0 144 144">` +
     `<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0" stop-color="${shade(background, 16)}"/>` +
-    `<stop offset="1" stop-color="${shade(background, -12)}"/>` +
+    `<stop offset="0" stop-color="${bgTop}"/>` +
+    `<stop offset="1" stop-color="${bgBottom}"/>` +
     `</linearGradient></defs>` +
     `<rect x="3" y="3" width="138" height="138" rx="20" fill="url(#bg)" ` +
-    `stroke="${withAlpha(accent, 0.4)}" stroke-width="2"/>` +
-    `<circle cx="72" cy="62" r="40" fill="${withAlpha(accent, 0.08)}" ` +
-    `stroke="${withAlpha(accent, 0.22)}" stroke-width="1.5"/>` +
-    `<g transform="translate(48,38) scale(2)" fill="none" stroke="${accent}" ` +
-    `stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">` +
-    `${iconMarkup(icon)}</g>` +
+    `stroke="${border}" stroke-width="${borderWidth}"/>` +
+    `<circle cx="72" cy="62" r="40" fill="${ringFill}" ` +
+    `stroke="${ringStroke}" stroke-width="1.5"/>` +
+    `<g transform="translate(48,38) scale(2)" fill="none" ` +
+    `stroke="${iconStroke}" stroke-width="1.7" stroke-linecap="round" ` +
+    `stroke-linejoin="round">${iconMarkup(icon)}</g>` +
     `<circle cx="118" cy="27" r="5" fill="${stateColor}"/>` +
     `${label}</svg>`
   );
@@ -540,6 +621,10 @@ function renderKey(context, now) {
   const settings = settingsFor(entry.uuid, entry.settings);
   const view = deriveView(entry.uuid, latestStatus);
   const text = settings.label || view.text;
+  const stateStyle = settings.stateColors ? view.stateStyle : null;
+  const icon = stateStyle ? stateStyle.icon : settings.icon;
+  const accent = stateStyle ? stateStyle.accent : settings.accent;
+  const dim = stateStyle ? Boolean(stateStyle.dim) : false;
   const svg =
     settings.template === "arc"
       ? arcSvg({
@@ -550,12 +635,13 @@ function renderKey(context, now) {
           showLabel: settings.showLabel,
         })
       : iconSvg({
-          icon: settings.icon,
-          accent: settings.accent,
+          icon,
+          accent,
           background: settings.background,
           text,
           stateColor: view.stateColor,
           showLabel: settings.showLabel,
+          dim,
         });
   const image = svgDataUri(svg);
   if (settings.template !== "arc" && entry.lastImage === image) return;
