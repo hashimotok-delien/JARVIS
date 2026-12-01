@@ -151,9 +151,17 @@ pub async fn complete(
     user: &str,
 ) -> Result<String, String> {
     let mut errors = Vec::new();
+    let gemini_issue = super::gemini_model_issue(settings);
     for provider in resolve_providers(app, settings, Some(user), false) {
-        if provider.id == "gemini" && provider.api_key.is_none() {
-            continue;
+        if provider.id == "gemini" {
+            if provider.api_key.is_none() {
+                continue;
+            }
+            if let Some(issue) = &gemini_issue {
+                crate::log_message("WARN", "complete", &format!("Gemini skipped: {issue}"));
+                errors.push(format!("{}: {issue}", provider.label));
+                continue;
+            }
         }
         match request(&provider, system, user).await {
             Ok(text) => return Ok(text),

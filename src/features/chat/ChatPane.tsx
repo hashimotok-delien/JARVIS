@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import MarkdownText from "../../shared/MarkdownText";
 import type { ChatMessage } from "../../shared/types";
+import { displayName } from "../../lib/displayName";
 import { writeClipboardText } from "../../lib/ipc/assistant";
 import { logError } from "../../lib/logging";
 
@@ -262,7 +263,7 @@ export default function ChatPane({
               style={{ boxShadow: "var(--glow-accent)" }}
             />
             <p className="text-sm text-[var(--text-secondary)]">
-              何でも聞いてください、{preferredName}。
+              何でも聞いてください、{displayName(preferredName)}。
             </p>
             <p className="max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
               Enter で送信 / Shift + Enter で改行。

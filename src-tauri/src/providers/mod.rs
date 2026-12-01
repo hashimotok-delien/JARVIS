@@ -27,6 +27,56 @@ pub fn gemini_key(app: &AppHandle) -> Option<String> {
     secret_key(app, "gemini_api_key")
 }
 
+/// The local runtime selected in settings.
+///
+/// Returns `(root url without /v1, model, label)` for the `"ollama"` provider
+/// slot, which can point at either an Ollama server or a llama.cpp server.
+pub fn local_endpoint(settings: &Settings) -> (String, String, &'static str) {
+    if settings.providers.local_engine == "llama" {
+        (
+            settings.providers.llama_base_url.clone(),
+            settings.providers.llama_model.clone(),
+            "llama.cpp",
+        )
+    } else {
+        (
+            settings.providers.ollama_base_url.clone(),
+            settings.providers.ollama_model.clone(),
+            "Ollama",
+        )
+    }
+}
+
+/// Returns why the Gemini slot cannot work, or `None` when it looks sane.
+///
+/// Local runtimes use tags the Gemini API never accepts (`qwen3.8:latest`) or
+/// GGUF file names. Pasting one into the Gemini model field used to produce a
+/// confusing `404 ... models/qwen3.8:latest is not found for API version
+/// v1main` on every request, with no hint about the real cause.
+pub fn gemini_model_issue(settings: &Settings) -> Option<String> {
+    let model = settings.providers.gemini_model.trim();
+    if model.is_empty() {
+        return Some("Gemini モデル名が未設定です（例: gemini-2.5-flash）".into());
+    }
+    let lowered = model.to_ascii_lowercase();
+    let local_tag = model.contains(':') || lowered.ends_with(".gguf");
+    let copied_from_local = [
+        settings.providers.ollama_model.as_str(),
+        settings.providers.llama_model.as_str(),
+    ]
+    .iter()
+    .any(|local| {
+        let local = local.trim();
+        !local.is_empty() && local.eq_ignore_ascii_case(model)
+    });
+    (local_tag || copied_from_local).then(|| {
+        format!(
+            "ローカル用のモデル名が Gemini に設定されています: {model}\
+             （Gemini は gemini-* のみ。例: gemini-2.5-flash）"
+        )
+    })
+}
+
 /// Heuristic: short, conversational prompts can run locally; long or
 /// analysis-heavy prompts benefit from the cloud model.
 fn prefer_local(text: &str) -> bool {
@@ -96,17 +146,23 @@ pub fn resolve_providers(
                 temperature: settings.temperature,
                 reasoning_effort: None,
             }),
-            "ollama" => Some(ProviderConfig {
-                id: "ollama",
-                label: "Ollama",
-                base_url: format!("{}/v1", settings.providers.ollama_base_url),
-                api_key: None,
-                model: settings.providers.ollama_model.clone(),
-                temperature: settings.temperature,
-                reasoning_effort: Some(
-                    settings.providers.ollama_reasoning_effort.clone(),
-                ),
-            }),
+            "ollama" => {
+                let (base, model, label) = local_endpoint(settings);
+                Some(ProviderConfig {
+                    id: "ollama",
+                    label,
+                    base_url: format!("{}/v1", base),
+                    api_key: None,
+                    model,
+                    temperature: settings.temperature,
+                    // llama.cpp does not take `reasoning_effort`.
+                    reasoning_effort: if settings.providers.local_engine == "llama" {
+                        None
+                    } else {
+                        Some(settings.providers.ollama_reasoning_effort.clone())
+                    },
+                })
+            }
             "opencode" => Some(ProviderConfig {
                 id: "opencode",
                 label: "OpenCode",
@@ -221,25 +277,37 @@ pub async fn run(app: AppHandle, ctx: StreamContext, settings: Settings, cancel:
         return;
     }
 
-    // Gemini without a key would always fail; skip it with a hint.
+    // Gemini without a key — or with a local model name pasted into its model
+    // field — would always fail; skip it with a reason instead of a bare 404.
+    let gemini_issue = gemini_model_issue(&settings);
     let mut candidates: Vec<ProviderConfig> = Vec::new();
-    let mut skipped: Option<String> = None;
+    let mut skipped: Vec<String> = Vec::new();
     for provider in providers {
         // A local `opencode web` server needs no key, so only Gemini is
         // skipped when the key is missing.
-        if provider.id == "gemini" && provider.api_key.is_none() {
-            skipped = Some(format!(
-                "{} の API キーが未設定のためスキップ",
-                provider.label
-            ));
-            continue;
+        if provider.id == "gemini" {
+            if provider.api_key.is_none() {
+                skipped.push(format!(
+                    "{} の API キーが未設定のためスキップ",
+                    provider.label
+                ));
+                continue;
+            }
+            if let Some(issue) = &gemini_issue {
+                skipped.push(format!("{}: {issue}", provider.label));
+                continue;
+            }
         }
         candidates.push(provider);
     }
 
     if candidates.is_empty() {
-        let error = "利用可能なプロバイダがありません。設定で API キーを確認してください。";
-        persist_assistant(&app, &ctx, "", "none", "none", Some(error.into()));
+        let error = if skipped.is_empty() {
+            "利用可能なプロバイダがありません。設定で API キーを確認してください。".to_string()
+        } else {
+            skipped.join(" / ")
+        };
+        persist_assistant(&app, &ctx, "", "none", "none", Some(error.clone()));
         events::emit(
             &app,
             events::CHAT_ERROR,
@@ -247,17 +315,14 @@ pub async fn run(app: AppHandle, ctx: StreamContext, settings: Settings, cancel:
                 request_id: ctx.request_id.clone(),
                 thread_id: ctx.thread_id.clone(),
                 message_id: ctx.message_id.clone(),
-                error: error.into(),
+                error,
                 provider: None,
             },
         );
         return;
     }
 
-    let mut failures: Vec<String> = Vec::new();
-    if let Some(reason) = skipped {
-        failures.push(reason);
-    }
+    let mut failures: Vec<String> = skipped;
 
     for (index, provider) in candidates.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {

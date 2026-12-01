@@ -402,6 +402,8 @@ pub fn run() {
             commands::voice_lab::delete_voice_test,
             commands::voice_lab::run_voice_test,
             commands::voice_lab::list_whisper_models,
+            commands::model_bench::list_bench_models,
+            commands::model_bench::bench_model,
         ])
         .setup(|app| {
             let handle = app.handle();

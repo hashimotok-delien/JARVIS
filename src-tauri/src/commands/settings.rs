@@ -190,6 +190,65 @@ async fn probe_get(
     }
 }
 
+/// `opencode` answers `/global/health` with `{"healthy":true,"version":…}`.
+/// Reporting the version makes "which server am I talking to?" obvious, since
+/// several installs/versions are usually running side by side on one host.
+async fn probe_opencode(
+    client: &reqwest::Client,
+    base_url: &str,
+    key: Option<&str>,
+) -> (bool, String) {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return (false, "Base URL が未設定".into());
+    }
+
+    for path in ["/global/health", "/api/health"] {
+        let mut request = client.get(format!("{base}{path}"));
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let Ok(response) = request.send().await else {
+            return (false, format!("{base} に接続できません"));
+        };
+        let status = response.status();
+        let raw = response.text().await.unwrap_or_default();
+        if raw.trim_start().starts_with('<') {
+            return (
+                false,
+                format!(
+                    "{base} は opencode ではありません（HTML が返りました）。\
+                     opencode サーバーの URL を設定してください。"
+                ),
+            );
+        }
+        if status.as_u16() == 404 {
+            continue;
+        }
+        if !status.is_success() {
+            let detail: String = raw.chars().take(160).collect();
+            return (false, format!("{status} {detail}"));
+        }
+        let version = serde_json::from_str::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|payload| {
+                payload
+                    .get("version")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            });
+        return match version {
+            Some(version) => (true, format!("OK ({status}) opencode v{version}")),
+            None => (true, format!("OK ({status})")),
+        };
+    }
+
+    (
+        false,
+        format!("{base} に opencode のAPIがありません（/global/health が無い）"),
+    )
+}
+
 #[tauri::command]
 pub async fn test_providers(
     app: AppHandle,
@@ -211,22 +270,58 @@ pub async fn test_providers(
         .map_err(|e| e.to_string())?;
 
     let gemini_url = format!("{}/chat/completions", settings.providers.gemini_base_url);
-    let ollama_url = format!("{}/v1/chat/completions", settings.providers.ollama_base_url);
-    let opencode_url = format!(
-        "{}/api/info",
-        settings.providers.opencode_base_url
+    // The local slot follows the Ollama / llama.cpp toggle.
+    let (local_base, local_model, local_label) =
+        crate::providers::local_endpoint(&settings);
+    let ollama_url = format!("{}/v1/chat/completions", local_base);
+
+    // A local model name in the Gemini field can never succeed; say so instead
+    // of forwarding the request and reporting a bare 404.
+    let gemini_issue = crate::providers::gemini_model_issue(&settings);
+
+    let (gemini, mut ollama, opencode) = tokio::join!(
+        async {
+            match &gemini_issue {
+                Some(_) => (false, String::new()),
+                None => {
+                    probe(
+                        &client,
+                        &gemini_url,
+                        key.as_deref(),
+                        &settings.providers.gemini_model,
+                    )
+                    .await
+                }
+            }
+        },
+        probe(&client, &ollama_url, None, &local_model),
+        probe_opencode(
+            &client,
+            &settings.providers.opencode_base_url,
+            opencode_key.as_deref()
+        )
     );
 
-    let (gemini, ollama, opencode) = tokio::join!(
-        probe(
-            &client,
-            &gemini_url,
-            key.as_deref(),
-            &settings.providers.gemini_model
-        ),
-        probe(&client, &ollama_url, None, &settings.providers.ollama_model),
-        probe_get(&client, &opencode_url, opencode_key.as_deref())
-    );
+    // A refused connection says nothing about why. If the *other* local
+    // runtime is up, point at it: the engine toggle is the usual fix.
+    if !ollama.0 {
+        let (alt_label, alt_root) = if settings.providers.local_engine == "llama" {
+            ("Ollama", settings.providers.ollama_base_url.clone())
+        } else {
+            ("llama.cpp", settings.providers.llama_base_url.clone())
+        };
+        let alt_root = alt_root.trim().trim_end_matches('/');
+        if !alt_root.is_empty() {
+            let alt_url = format!("{alt_root}/v1/models");
+            if probe_get(&client, &alt_url, None).await.0 {
+                ollama.1 = format!(
+                    "{}（{alt_root} は {alt_label} として応答しています。\
+                     ローカルエンジンを {alt_label} に切り替えてください）",
+                    ollama.1
+                );
+            }
+        }
+    }
 
     let _ = app;
 
@@ -237,13 +332,15 @@ pub async fn test_providers(
             ok: gemini.0,
             detail: if key.is_none() {
                 "APIキー未設定".into()
+            } else if let Some(issue) = gemini_issue {
+                issue
             } else {
                 gemini.1
             },
         },
         ProviderCheck {
             id: "ollama".into(),
-            label: "Ollama".into(),
+            label: local_label.into(),
             ok: ollama.0,
             detail: ollama.1,
         },

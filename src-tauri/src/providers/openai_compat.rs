@@ -110,6 +110,7 @@ pub async fn stream_request<F>(
     cfg: &ProviderConfig,
     messages: &[Value],
     tools: Option<&Value>,
+    max_tokens: Option<u32>,
     cancel: &AtomicBool,
     mut on_delta: F,
 ) -> Result<Reply, StreamFailure>
@@ -143,6 +144,9 @@ where
     if let Some(tools) = tools {
         body["tools"] = tools.clone();
         body["tool_choice"] = json!("auto");
+    }
+    if let Some(max) = max_tokens {
+        body["max_tokens"] = json!(max);
     }
 
     let mut request = client.post(&url).json(&body);

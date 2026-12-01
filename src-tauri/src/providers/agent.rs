@@ -78,6 +78,7 @@ pub async fn run_stream(
                 provider,
                 &messages,
                 tools.as_ref(),
+                None,
                 cancel,
                 move |delta| {
                     sink.push_str(delta);

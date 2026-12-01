@@ -131,6 +131,12 @@ pub struct ProviderSettings {
     pub gemini_base_url: String,
     pub ollama_model: String,
     pub ollama_base_url: String,
+    /// Which local runtime the `"ollama"` provider slot talks to:
+    /// `"ollama"` (Ollama server) or `"llama"` (llama.cpp `llama-server`).
+    pub local_engine: String,
+    /// llama.cpp server root (e.g. `http://127.0.0.1:8090`); `/v1` is appended.
+    pub llama_base_url: String,
+    pub llama_model: String,
     /// `reasoning_effort` for Ollama's OpenAI-compatible API. Empty keeps the
     /// model default; "none" disables thinking (qwen3.8 and similar models).
     pub ollama_reasoning_effort: String,
@@ -151,6 +157,9 @@ impl Default for ProviderSettings {
             gemini_base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
             ollama_model: "qwen2.5:7b-instruct".into(),
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            local_engine: "ollama".into(),
+            llama_base_url: "http://127.0.0.1:8090".into(),
+            llama_model: "qwen3.6-35b-a3b".into(),
             ollama_reasoning_effort: String::new(),
             opencode_base_url: "http://127.0.0.1:3000".into(),
             opencode_model: "deepseek-v4.1-flash".into(),
@@ -571,6 +580,21 @@ impl Settings {
             self.providers.gemini_base_url.trim_end_matches('/').into();
         self.providers.ollama_base_url =
             self.providers.ollama_base_url.trim_end_matches('/').into();
+        self.providers.local_engine =
+            if self.providers.local_engine.trim().to_lowercase() == "llama" {
+                "llama".into()
+            } else {
+                "ollama".into()
+            };
+        self.providers.llama_base_url = self
+            .providers
+            .llama_base_url
+            .trim_end_matches('/')
+            .trim_end_matches("/v1")
+            .into();
+        if self.providers.llama_base_url.trim().is_empty() {
+            self.providers.llama_base_url = ProviderSettings::default().llama_base_url;
+        }
         // Only forward values Ollama understands; anything else means "default".
         self.providers.ollama_reasoning_effort = {
             let value = self
@@ -859,11 +883,48 @@ impl Settings {
         self
     }
 
+    /// Name used when addressing the user. 「様」 is appended unless the name
+    /// already carries an honorific or is a title that stands on its own
+    /// ("ボス"). Without this, models answer with the bare name (呼び捨て).
+    pub fn display_name(&self) -> String {
+        const TITLES: &[&str] = &[
+            "ボス", "マスター", "チーフ", "シェフ", "ダンナ", "旦那", "オーナー",
+        ];
+        const HONORIFICS: &[&str] = &[
+            "様", "さん", "ちゃん", "君", "氏", "殿", "先生", "先輩", "教授", "博士",
+            "社長", "部長", "課長", "係長", "主任", "店長", "会長", "総裁", "陛下",
+            "殿下", "閣下",
+        ];
+
+        let name = self.preferred_name.trim();
+        if name.is_empty() {
+            return "ボス".into();
+        }
+        if TITLES.contains(&name) {
+            return name.to_string();
+        }
+        if HONORIFICS.iter().any(|honorific| name.ends_with(honorific)) {
+            return name.to_string();
+        }
+        format!("{name}様")
+    }
+
     pub fn system_prompt_for_chat(&self) -> String {
-        format!(
-            "{}\nユーザーを「{}」とお呼びください。",
-            self.system_prompt, self.preferred_name
-        )
+        let address = self.display_name();
+        let bare = self.preferred_name.trim();
+        let mut prompt = format!(
+            "{}\nユーザーのことは「{address}」とお呼びください。",
+            self.system_prompt
+        );
+        // Saying "call the user X" is not enough: models still write
+        // 「けい、」. Forbid the bare form explicitly.
+        if address != bare {
+            prompt.push_str(&format!(
+                "「{bare}」のように敬称を省いた呼び捨て\
+                 （名前だけを置く「{bare}、」という言い方）はしないでください。"
+            ));
+        }
+        prompt
     }
 }
 
@@ -903,6 +964,22 @@ mod tests {
     }
 
     #[test]
+    fn local_engine_switch_is_normalized() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.providers.local_engine, "ollama");
+
+        settings.providers.local_engine = " Llama ".into();
+        settings.providers.llama_base_url = "http://127.0.0.1:8090/v1/".into();
+        let settings = settings.sanitized();
+        assert_eq!(settings.providers.local_engine, "llama");
+        assert_eq!(settings.providers.llama_base_url, "http://127.0.0.1:8090");
+
+        let mut settings = settings;
+        settings.providers.local_engine = "openai".into();
+        assert_eq!(settings.sanitized().providers.local_engine, "ollama");
+    }
+
+    #[test]
     fn legacy_default_prompt_uses_the_configured_name() {
         let settings = Settings {
             system_prompt: LEGACY_DEFAULT_SYSTEM_PROMPT.into(),
@@ -912,11 +989,26 @@ mod tests {
         .sanitized();
 
         assert!(!settings.system_prompt.contains("ボス"));
-        assert!(
-            settings
-                .system_prompt_for_chat()
-                .ends_with("ユーザーを「アレックス」とお呼びください。")
-        );
+        let prompt = settings.system_prompt_for_chat();
+        assert!(prompt.contains("「アレックス様」"));
+        assert!(prompt.contains("呼び捨て"));
+    }
+
+    #[test]
+    fn display_name_adds_an_honorific_only_once() {
+        let name = |value: &str| Settings {
+            preferred_name: value.into(),
+            ..Settings::default()
+        }
+        .display_name();
+
+        assert_eq!(name("けい"), "けい様");
+        assert_eq!(name("けいさん"), "けいさん");
+        assert_eq!(name("けい様"), "けい様");
+        assert_eq!(name("山田先生"), "山田先生");
+        assert_eq!(name("ボス"), "ボス");
+        assert_eq!(name("マスター"), "マスター");
+        assert_eq!(name("  "), "ボス");
     }
 
     #[test]

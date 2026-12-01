@@ -16,6 +16,7 @@ import {
 import LocalServicesSettings from "./LocalServicesSettings";
 import WeatherLocationField from "./WeatherLocationField";
 import VoiceLabDialog from "../voice/VoiceLabDialog";
+import ModelBenchDialog from "./ModelBenchDialog";
 import { settingsStore, useSettings } from "./settingsStore";
 import { updateStore, useUpdate } from "../update/updateStore";
 import {
@@ -50,7 +51,7 @@ import type {
 
 const PROVIDER_LABELS: Record<ProviderId, string> = {
   gemini: "Gemini（クラウド・無料枠）",
-  ollama: "Ollama（ローカル）",
+  ollama: "ローカル（Ollama / llama.cpp）",
   opencode: "OpenCode Go（サーバー）",
 };
 
@@ -70,6 +71,9 @@ function toDraft(source: Settings): Settings {
       geminiBaseUrl: source.providers.geminiBaseUrl,
       ollamaModel: source.providers.ollamaModel,
       ollamaBaseUrl: source.providers.ollamaBaseUrl,
+      localEngine: source.providers.localEngine,
+      llamaBaseUrl: source.providers.llamaBaseUrl,
+      llamaModel: source.providers.llamaModel,
       ollamaReasoningEffort: source.providers.ollamaReasoningEffort,
       opencodeBaseUrl: source.providers.opencodeBaseUrl,
       opencodeModel: source.providers.opencodeModel,
@@ -412,6 +416,7 @@ export default function SettingsDialog({
   const [opencodeKey, setOpencodeKey] = useState("");
   const [activeSection, setActiveSection] = useState("providers");
   const [voiceLabOpen, setVoiceLabOpen] = useState(false);
+  const [benchOpen, setBenchOpen] = useState(false);
 
   const jumpToSection = (id: string) => {
     setActiveSection(id);
@@ -837,7 +842,7 @@ export default function SettingsDialog({
             </Row>
             <Row
               label="モデル自動振り分け"
-              hint="短い質問はOllama、重い質問はクラウド"
+              hint="短い質問はローカル、重い質問はクラウド"
             >
               <Switch
                 checked={draft.providers.autoRoute}
@@ -846,52 +851,133 @@ export default function SettingsDialog({
                 }
               />
             </Row>
-            <Row label="Ollama モデル">
-              <input
-                value={draft.providers.ollamaModel}
-                onChange={(event) =>
-                  patch({
-                    providers: {
-                      ...draft.providers,
-                      ollamaModel: event.target.value,
-                    },
-                  })
-                }
-                className={INPUT_CLASS}
-              />
-            </Row>
-            <Row label="Ollama URL">
-              <input
-                value={draft.providers.ollamaBaseUrl}
-                onChange={(event) =>
-                  patch({
-                    providers: {
-                      ...draft.providers,
-                      ollamaBaseUrl: event.target.value,
-                    },
-                  })
-                }
-                className={INPUT_CLASS}
-              />
-            </Row>
+            <div className="flex justify-end py-1">
+              <button
+                type="button"
+                onClick={() => setBenchOpen(true)}
+                className="rounded-md border border-[var(--accent-dim)] px-2 py-1 text-[10px] text-[var(--accent)] transition hover:bg-[var(--bg-hover)]"
+              >
+                モデル速度チェック
+              </button>
+            </div>
             <Row
-              label="思考 (reasoning_effort)"
-              hint="空欄=モデル既定 / none=思考オフ（qwen3.8 など対応モデル）"
+              label="ローカルエンジン"
+              hint="Ollama と llama.cpp のどちらを使うか"
             >
-              <input
-                value={draft.providers.ollamaReasoningEffort}
-                onChange={(event) =>
-                  patch({
-                    providers: {
-                      ...draft.providers,
-                      ollamaReasoningEffort: event.target.value,
-                    },
-                  })
-                }
-                placeholder="none"
-                className={INPUT_CLASS}
-              />
+              <div className="flex gap-1">
+                {(
+                  [
+                    ["ollama", "Ollama"],
+                    ["llama", "llama.cpp"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() =>
+                      patch({
+                        providers: { ...draft.providers, localEngine: value },
+                      })
+                    }
+                    className={`rounded-md border px-2 py-1 text-[10px] transition ${
+                      draft.providers.localEngine === value
+                        ? "border-[var(--accent-dim)] bg-[var(--bg-hover)] text-[var(--accent)]"
+                        : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--accent)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </Row>
+            <div
+              className={
+                draft.providers.localEngine === "ollama" ? "" : "opacity-50"
+              }
+            >
+              <Row label="Ollama モデル">
+                <input
+                  value={draft.providers.ollamaModel}
+                  onChange={(event) =>
+                    patch({
+                      providers: {
+                        ...draft.providers,
+                        ollamaModel: event.target.value,
+                      },
+                    })
+                  }
+                  className={INPUT_CLASS}
+                />
+              </Row>
+              <Row label="Ollama URL">
+                <input
+                  value={draft.providers.ollamaBaseUrl}
+                  onChange={(event) =>
+                    patch({
+                      providers: {
+                        ...draft.providers,
+                        ollamaBaseUrl: event.target.value,
+                      },
+                    })
+                  }
+                  className={INPUT_CLASS}
+                />
+              </Row>
+              <Row
+                label="思考 (reasoning_effort)"
+                hint="空欄=モデル既定 / none=思考オフ（qwen3.8 など対応モデル）"
+              >
+                <input
+                  value={draft.providers.ollamaReasoningEffort}
+                  onChange={(event) =>
+                    patch({
+                      providers: {
+                        ...draft.providers,
+                        ollamaReasoningEffort: event.target.value,
+                      },
+                    })
+                  }
+                  placeholder="none"
+                  className={INPUT_CLASS}
+                />
+              </Row>
+            </div>
+            <div
+              className={
+                draft.providers.localEngine === "llama" ? "" : "opacity-50"
+              }
+            >
+              <Row label="llama.cpp モデル" hint="llama-server の --alias">
+                <input
+                  value={draft.providers.llamaModel}
+                  onChange={(event) =>
+                    patch({
+                      providers: {
+                        ...draft.providers,
+                        llamaModel: event.target.value,
+                      },
+                    })
+                  }
+                  placeholder="qwen3.6-35b-a3b"
+                  className={INPUT_CLASS}
+                />
+              </Row>
+              <Row label="llama.cpp URL" hint="サーバーのルート（/v1 は不要）">
+                <input
+                  value={draft.providers.llamaBaseUrl}
+                  onChange={(event) =>
+                    patch({
+                      providers: {
+                        ...draft.providers,
+                        llamaBaseUrl: event.target.value,
+                      },
+                    })
+                  }
+                  placeholder="http://127.0.0.1:8090"
+                  className={INPUT_CLASS}
+                />
+              </Row>
+            </div>
 
             <div className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-2">
               <p className="text-[10px] font-medium text-[var(--text-secondary)]">
@@ -2436,6 +2522,7 @@ export default function SettingsDialog({
         open={voiceLabOpen}
         onClose={() => setVoiceLabOpen(false)}
       />
+      <ModelBenchDialog open={benchOpen} onClose={() => setBenchOpen(false)} />
     </div>
   );
 }

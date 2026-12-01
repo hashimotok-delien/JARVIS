@@ -49,10 +49,20 @@ fn looks_like_html(body: &str) -> bool {
 
 fn html_hint(cfg: &ProviderConfig) -> StreamFailure {
     StreamFailure::Http(format!(
-        "サーバーがHTMLを返しました（{}）。`opencode web` のサーバー URL \
-         （例: http://127.0.0.1:3000）を Base URL に設定してください。",
+        "OpenCode のAPIが見つかりません（{}）。`opencode` サーバーの URL を Base URL に \
+         設定してください（例: http://127.0.0.1:3000）。別ポートの独自APIサーバーでは\
+         動作しません。",
         cfg.base_url
     ))
+}
+
+fn map_status(status: reqwest::StatusCode, raw: &str) -> StreamFailure {
+    let detail = excerpt(raw, 240);
+    match status.as_u16() {
+        401 | 403 => StreamFailure::Auth(detail),
+        429 => StreamFailure::RateLimited(detail),
+        _ => StreamFailure::Http(format!("{status} {detail}")),
+    }
 }
 
 /// Flatten JARVIS turns into the single `prompt` string the endpoint takes.
@@ -110,7 +120,19 @@ async fn model_ref(
                 .and_then(Value::as_str)
                 .is_some_and(|value| value == configured)
         })
-    })?;
+    });
+    let Some(hit) = hit else {
+        // An unknown id would otherwise fall back to the server default
+        // silently, which looks like "the model I typed is being used".
+        crate::log_message(
+            "WARN",
+            "provider",
+            &format!(
+                "opencode: モデル '{configured}' は /api/model にありません（サーバー既定を使用）"
+            ),
+        );
+        return None;
+    };
     let provider = hit.get("providerID")?.as_str()?;
     let id = hit
         .get("id")
@@ -119,19 +141,87 @@ async fn model_ref(
     Some(json!({ "providerID": provider, "id": id }))
 }
 
-async fn post_text(
+/// Outcome of trying the stateless one-shot endpoint.
+enum Attempt {
+    Ok(String),
+    /// The server has no such route (404, or its SPA fallback page).
+    Missing,
+    Failed(StreamFailure),
+}
+
+/// Newer builds expose a stateless one-shot endpoint. Older ones do not, and
+/// answer unknown `/api` routes with their SPA index page.
+async fn post_stateless(
+    client: &reqwest::Client,
     cfg: &ProviderConfig,
     prompt: &str,
-) -> Result<String, StreamFailure> {
-    let client = client()?;
-    let url = endpoint(cfg, "/api/experimental/generate/text");
-
+    model: Option<&Value>,
+) -> Attempt {
     let mut body = json!({ "prompt": prompt });
-    if let Some(model) = model_ref(&client, cfg).await {
-        body["model"] = model;
+    if let Some(model) = model {
+        body["model"] = model.clone();
     }
 
-    let mut request = client.post(url).json(&body);
+    let mut request = client
+        .post(endpoint(cfg, "/api/experimental/generate/text"))
+        .json(&body);
+    if let Some(key) = cfg.api_key.as_deref() {
+        request = request.bearer_auth(key);
+    }
+
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return Attempt::Failed(StreamFailure::Network(error.to_string())),
+    };
+    let status = response.status();
+    let raw = response.text().await.unwrap_or_default();
+
+    if looks_like_html(&raw) || status.as_u16() == 404 {
+        return Attempt::Missing;
+    }
+    if !status.is_success() {
+        return Attempt::Failed(map_status(status, &raw));
+    }
+
+    let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
+        return Attempt::Failed(StreamFailure::Http(format!(
+            "応答を解釈できません: {}",
+            excerpt(&raw, 240)
+        )));
+    };
+    if let Some(error) = payload.get("error") {
+        return Attempt::Failed(StreamFailure::Http(excerpt(&error.to_string(), 240)));
+    }
+
+    let text = payload
+        .pointer("/data/text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return Attempt::Failed(StreamFailure::Http(
+            "空の応答が返りました（モデルの設定を確認してください）".into(),
+        ));
+    }
+    Attempt::Ok(text)
+}
+
+/// Fallback for servers that only expose the session API: create a throwaway
+/// session, send one message, then delete it. The session runs OpenCode's own
+/// `build` agent server-side, so tool use is possible; the prompt already
+/// carries the whole JARVIS conversation (the endpoint is stateless for us).
+async fn post_session(
+    client: &reqwest::Client,
+    cfg: &ProviderConfig,
+    prompt: &str,
+    model: Option<&Value>,
+) -> Result<String, StreamFailure> {
+    let mut create = json!({ "title": "JARVIS" });
+    if let Some(model) = model {
+        create["model"] = model.clone();
+    }
+    let mut request = client.post(endpoint(cfg, "/session")).json(&create);
     if let Some(key) = cfg.api_key.as_deref() {
         request = request.bearer_auth(key);
     }
@@ -142,43 +232,108 @@ async fn post_text(
         .map_err(|error| StreamFailure::Network(error.to_string()))?;
     let status = response.status();
     let raw = response.text().await.unwrap_or_default();
-
-    // A wrong base URL hits the SPA fallback and returns HTML with 200.
-    if looks_like_html(&raw) {
+    if looks_like_html(&raw) || status.as_u16() == 404 {
         return Err(html_hint(cfg));
     }
-
     if !status.is_success() {
-        let detail = excerpt(&raw, 240);
-        return Err(match status.as_u16() {
-            401 | 403 => StreamFailure::Auth(detail),
-            429 => StreamFailure::RateLimited(detail),
-            _ => StreamFailure::Http(format!("{status} {detail}")),
-        });
+        return Err(map_status(status, &raw));
+    }
+    let session_id = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|payload| payload.get("id").and_then(Value::as_str).map(str::to_string))
+        .ok_or_else(|| {
+            StreamFailure::Http(format!(
+                "セッションを作成できません: {}",
+                excerpt(&raw, 200)
+            ))
+        })?;
+
+    let mut body = json!({
+        "parts": [{ "type": "text", "text": prompt }],
+    });
+    if let Some(model) = model {
+        let provider = model.get("providerID").cloned().unwrap_or(Value::Null);
+        let id = model.get("id").cloned().unwrap_or(Value::Null);
+        body["model"] = json!({ "providerID": provider, "modelID": id });
     }
 
-    let payload: Value = serde_json::from_str(&raw).map_err(|_| {
-        StreamFailure::Http(format!(
-            "応答を解釈できません: {}",
-            excerpt(&raw, 240)
-        ))
-    })?;
-    if let Some(error) = payload.get("error") {
-        return Err(StreamFailure::Http(excerpt(&error.to_string(), 240)));
+    let mut request = client
+        .post(endpoint(cfg, &format!("/session/{session_id}/message")))
+        .json(&body);
+    if let Some(key) = cfg.api_key.as_deref() {
+        request = request.bearer_auth(key);
     }
 
-    let text = payload
-        .pointer("/data/text")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if text.is_empty() {
-        return Err(StreamFailure::Http(
-            "空の応答が返りました（モデルの設定を確認してください）".into(),
-        ));
+    let result = async {
+        let response = request
+            .send()
+            .await
+            .map_err(|error| StreamFailure::Network(error.to_string()))?;
+        let status = response.status();
+        let raw = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(map_status(status, &raw));
+        }
+        let payload: Value = serde_json::from_str(&raw).map_err(|_| {
+            StreamFailure::Http(format!("応答を解釈できません: {}", excerpt(&raw, 200)))
+        })?;
+        if let Some(error) = payload.get("error") {
+            return Err(StreamFailure::Http(excerpt(&error.to_string(), 240)));
+        }
+        let text = payload
+            .get("parts")
+            .and_then(Value::as_array)
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default();
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return Err(StreamFailure::Http(
+                "空の応答が返りました（モデルの設定を確認してください）".into(),
+            ));
+        }
+        Ok(text)
     }
-    Ok(text)
+    .await;
+
+    // Throwaway: never leave the session behind.
+    let mut cleanup = client.delete(endpoint(cfg, &format!("/session/{session_id}")));
+    if let Some(key) = cfg.api_key.as_deref() {
+        cleanup = cleanup.bearer_auth(key);
+    }
+    let _ = cleanup.send().await;
+
+    result
+}
+
+async fn post_text(
+    cfg: &ProviderConfig,
+    prompt: &str,
+) -> Result<String, StreamFailure> {
+    let client = client()?;
+    let model = model_ref(&client, cfg).await;
+
+    match post_stateless(&client, cfg, prompt, model.as_ref()).await {
+        Attempt::Ok(text) => Ok(text),
+        Attempt::Failed(error) => Err(error),
+        Attempt::Missing => {
+            crate::log_message(
+                "INFO",
+                "provider",
+                &format!(
+                    "opencode: /api/experimental/generate/text が無いためセッションAPIへ切り替え ({})",
+                    cfg.base_url
+                ),
+            );
+            post_session(&client, cfg, prompt, model.as_ref()).await
+        }
+    }
 }
 
 /// Single completion used for summaries, digests and memory extraction.

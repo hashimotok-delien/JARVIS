@@ -94,6 +94,10 @@ export interface ProviderSettings {
   geminiBaseUrl: string;
   ollamaModel: string;
   ollamaBaseUrl: string;
+  /** Which local runtime the "ollama" provider slot uses. */
+  localEngine: "ollama" | "llama";
+  llamaBaseUrl: string;
+  llamaModel: string;
   /** `reasoning_effort` for Ollama ("" = model default, "none" = thinking off). */
   ollamaReasoningEffort: string;
   opencodeBaseUrl: string;
