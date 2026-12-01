@@ -1,7 +1,7 @@
 {
-  "version": "0.5.4",
+  "version": "0.5.5",
   "releasedAt": "2026-12-01",
-  "notes": "Stream Deck / 自動化向けのローカル制御APIとプラグインを追加。HUDをクリック透過にしていてもミュート・ハンズフリー・音声入力などのボタンを押せるように改善",
-  "installer": "JARVIS_0.5.4_x64-setup.exe",
+  "notes": "録音後に「少々お待ちください。検討します。」と発話。Ollamaの思考オフ設定(reasoning_effort)を追加し、重いローカルモデルで応答が3分で打ち切られる問題を修正",
+  "installer": "JARVIS_0.5.5_x64-setup.exe",
   "url": ""
 }

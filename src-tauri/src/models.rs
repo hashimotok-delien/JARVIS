@@ -131,6 +131,9 @@ pub struct ProviderSettings {
     pub gemini_base_url: String,
     pub ollama_model: String,
     pub ollama_base_url: String,
+    /// `reasoning_effort` for Ollama's OpenAI-compatible API. Empty keeps the
+    /// model default; "none" disables thinking (qwen3.8 and similar models).
+    pub ollama_reasoning_effort: String,
     /// OpenCode Go server (OpenAI-compatible base, e.g. http://host:3000/v1).
     pub opencode_base_url: String,
     pub opencode_model: String,
@@ -148,6 +151,7 @@ impl Default for ProviderSettings {
             gemini_base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
             ollama_model: "qwen2.5:7b-instruct".into(),
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            ollama_reasoning_effort: String::new(),
             opencode_base_url: "http://127.0.0.1:3000".into(),
             opencode_model: "deepseek-v4.1-flash".into(),
             opencode_heavy_model: "deepseek-v4.1-pro".into(),
@@ -567,6 +571,18 @@ impl Settings {
             self.providers.gemini_base_url.trim_end_matches('/').into();
         self.providers.ollama_base_url =
             self.providers.ollama_base_url.trim_end_matches('/').into();
+        // Only forward values Ollama understands; anything else means "default".
+        self.providers.ollama_reasoning_effort = {
+            let value = self
+                .providers
+                .ollama_reasoning_effort
+                .trim()
+                .to_lowercase();
+            match value.as_str() {
+                "none" | "low" | "medium" | "high" | "xhigh" => value,
+                _ => String::new(),
+            }
+        };
         self.providers.opencode_base_url =
             self.providers.opencode_base_url.trim_end_matches('/').into();
         // Older builds pointed at an OpenAI-compatible `/v1`; the native

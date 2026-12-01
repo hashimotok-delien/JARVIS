@@ -70,6 +70,7 @@ function toDraft(source: Settings): Settings {
       geminiBaseUrl: source.providers.geminiBaseUrl,
       ollamaModel: source.providers.ollamaModel,
       ollamaBaseUrl: source.providers.ollamaBaseUrl,
+      ollamaReasoningEffort: source.providers.ollamaReasoningEffort,
       opencodeBaseUrl: source.providers.opencodeBaseUrl,
       opencodeModel: source.providers.opencodeModel,
       opencodeHeavyModel: source.providers.opencodeHeavyModel,
@@ -870,6 +871,24 @@ export default function SettingsDialog({
                     },
                   })
                 }
+                className={INPUT_CLASS}
+              />
+            </Row>
+            <Row
+              label="思考 (reasoning_effort)"
+              hint="空欄=モデル既定 / none=思考オフ（qwen3.8 など対応モデル）"
+            >
+              <input
+                value={draft.providers.ollamaReasoningEffort}
+                onChange={(event) =>
+                  patch({
+                    providers: {
+                      ...draft.providers,
+                      ollamaReasoningEffort: event.target.value,
+                    },
+                  })
+                }
+                placeholder="none"
                 className={INPUT_CLASS}
               />
             </Row>

@@ -214,6 +214,14 @@ class VoiceEngine {
     };
     this.tts.onIdle = () => {
       this.stopBargeMonitor();
+      // A short filler such as "少々お待ちください" can finish while the model
+      // is still generating: stay in "thinking" and keep the mic closed.
+      if (chatStore.getSnapshot().streaming) {
+        if (this.status === "speaking") {
+          this.setStatus("thinking");
+        }
+        return;
+      }
       if (this.allowFollowUp) {
         // The assistant only asked "what do you need?" — keep the short window.
         const settings = settingsStore.get();
@@ -530,6 +538,8 @@ class VoiceEngine {
       void publishVoiceTranscript(finalText, true);
       // After a real answer the next turn must start with the wake word.
       this.allowFollowUp = false;
+      // Confirm the recording landed while the model is still working.
+      this.tts.enqueue("少々お待ちください。検討します。");
       await chatStore.send(finalText, null, "voice");
     } catch (error) {
       const message =

@@ -67,6 +67,9 @@ pub struct ProviderConfig {
     pub api_key: Option<String>,
     pub model: String,
     pub temperature: f32,
+    /// Sent as `reasoning_effort` when the endpoint supports it.
+    /// Ollama maps `"none"` to thinking disabled (qwen3.8 and friends).
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug)]
@@ -115,7 +118,10 @@ where
 {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(180))
+        // Bound only the gap between reads. A total timeout aborts long
+        // streams mid-answer: a 17 GB local model on CPU emits roughly one
+        // token per second, so a thinking-heavy reply easily exceeds 180 s.
+        .read_timeout(Duration::from_secs(180))
         .build()
         .map_err(|e| StreamFailure::Network(e.to_string()))?;
 
@@ -126,6 +132,14 @@ where
         "stream": true,
         "temperature": cfg.temperature,
     });
+    if let Some(effort) = cfg
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        body["reasoning_effort"] = json!(effort);
+    }
     if let Some(tools) = tools {
         body["tools"] = tools.clone();
         body["tool_choice"] = json!("auto");
@@ -218,6 +232,12 @@ where
 
 /// A truncated/aborted body is a transport problem, not a JSON problem.
 fn map_body_error(error: reqwest::Error) -> StreamFailure {
+    // A stalled stream is a timeout, not a malformed response.
+    if error.is_timeout() {
+        return StreamFailure::Network(
+            "応答がタイムアウトしました（モデルの生成が遅いか停止しています）".into(),
+        );
+    }
     if error.is_decode() || error.is_body() {
         StreamFailure::Network(
             "応答の受信が途中で切れました（サーバー側の応答形式を確認してください）"

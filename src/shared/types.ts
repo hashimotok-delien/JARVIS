@@ -94,6 +94,8 @@ export interface ProviderSettings {
   geminiBaseUrl: string;
   ollamaModel: string;
   ollamaBaseUrl: string;
+  /** `reasoning_effort` for Ollama ("" = model default, "none" = thinking off). */
+  ollamaReasoningEffort: string;
   opencodeBaseUrl: string;
   opencodeModel: string;
   opencodeHeavyModel: string;

@@ -94,6 +94,7 @@ pub fn resolve_providers(
                 api_key: key.clone(),
                 model: settings.providers.gemini_model.clone(),
                 temperature: settings.temperature,
+                reasoning_effort: None,
             }),
             "ollama" => Some(ProviderConfig {
                 id: "ollama",
@@ -102,6 +103,9 @@ pub fn resolve_providers(
                 api_key: None,
                 model: settings.providers.ollama_model.clone(),
                 temperature: settings.temperature,
+                reasoning_effort: Some(
+                    settings.providers.ollama_reasoning_effort.clone(),
+                ),
             }),
             "opencode" => Some(ProviderConfig {
                 id: "opencode",
@@ -114,6 +118,7 @@ pub fn resolve_providers(
                     settings.providers.opencode_model.clone()
                 },
                 temperature: settings.temperature,
+                reasoning_effort: None,
             }),
             _ => None,
         })
